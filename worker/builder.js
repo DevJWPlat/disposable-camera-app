@@ -6,6 +6,8 @@
 // and for an email in OWNER_EMAILS. If any of ACCESS_TEAM_DOMAIN, ACCESS_AUD or
 // OWNER_EMAILS is missing, the builder stays locked.
 
+import { makeLive } from './pricing.js'
+
 const RESERVED = new Set(['admin', 'www', 'api', 'app', 'mail', 'email', 'send', 'rsend', 'status', 'help', 'support', 'blog', 'static', 'assets', 'cdn', 'demo', 'test'])
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024
@@ -137,8 +139,9 @@ async function eventSummary(env, event) {
   const counts = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM photos WHERE event_id = ?) AS photos,
             (SELECT COUNT(*) FROM sessions WHERE event_id = ?) AS guests,
-            (SELECT COUNT(*) FROM admin_users WHERE event_id = ? AND status = 'active') AS organisers`,
-  ).bind(event.id, event.id, event.id).first()
+            (SELECT COUNT(*) FROM admin_users WHERE event_id = ? AND status = 'active') AS organisers,
+            (SELECT a.email FROM event_members m JOIN accounts a ON a.id = m.account_id WHERE m.event_id = ? AND m.role = 'owner' LIMIT 1) AS owner_email`,
+  ).bind(event.id, event.id, event.id, event.id).first()
   return {
     slug: event.slug,
     title: event.title,
@@ -149,6 +152,11 @@ async function eventSummary(env, event) {
     galleryUnlockAt: event.gallery_unlock_at,
     storageUntil: event.storage_until,
     purgedAt: event.purged_at || null,
+    status: event.status || 'live',
+    tierGuests: event.tier_guests == null ? null : Number(event.tier_guests),
+    paidAt: event.paid_at || null,
+    paidVia: event.paid_via || null,
+    ownerEmail: counts?.owner_email || null,
     settings: parseSettings(event.settings_json),
     host: await eventHost(env, event),
     photos: Number(counts?.photos || 0),
@@ -157,7 +165,7 @@ async function eventSummary(env, event) {
   }
 }
 
-const EVENT_COLUMNS = `id, slug, title, event_date, max_shots, is_active, theme, settings_json, gallery_unlock_at, storage_until, purged_at`
+const EVENT_COLUMNS = `id, slug, title, event_date, max_shots, is_active, theme, settings_json, gallery_unlock_at, storage_until, purged_at, status, tier_guests, paid_at, paid_via`
 
 async function findEvent(env, slug) {
   return env.DB.prepare(`SELECT ${EVENT_COLUMNS} FROM events WHERE slug = ? LIMIT 1`).bind(slug).first()
@@ -279,6 +287,13 @@ export async function handleBuilder(request, env, url) {
     if (bytes.byteLength > MAX_PHOTO_BYTES) return fail('That photo is over 8 MB.')
     await env.PHOTOS.put(`events/${event.id}/theme/${name}`, bytes, { httpMetadata: { contentType: type } })
     return json({ ok: true, name })
+  }
+
+  // Puts a customer's draft live by hand, e.g. after a bank transfer.
+  if (action === '/go-live' && method === 'POST') {
+    if ((event.status || 'live') !== 'draft') return fail('This event is already live.')
+    await makeLive(env, event.id, 'manual')
+    return json({ ok: true, event: await eventSummary(env, await findEvent(env, event.slug)) })
   }
 
   // Organisers for this event and where each one is up to.

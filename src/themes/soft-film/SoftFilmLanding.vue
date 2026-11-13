@@ -19,6 +19,7 @@ const { event, copy, vars, dateLabel, stamp, photos, fill } = useSoftFilm()
           <figcaption class="sf-print__caption">{{ photos[0] && photos[0].caption }}</figcaption>
         </figure>
         <figure class="sf-print sf-landing__print sf-landing__print--two">
+          <i class="sf-tape sf-landing__tape--two"></i>
           <img v-if="photos[1] && photos[1].url" class="sf-print__photo" :src="photos[1].url" alt="" />
           <span v-else class="sf-print__photo"></span>
           <b v-if="stamp" class="sf-stamp sf-landing__stamp">{{ stamp }}</b>
@@ -65,6 +66,12 @@ const { event, copy, vars, dateLabel, stamp, photos, fill } = useSoftFilm()
   top: 4px;
   left: 4px;
   transform: rotate(-6deg);
+}
+
+/* The second print's tape leans the other way, as if stuck on by hand. */
+.sf-landing__tape--two {
+  left: 54%;
+  transform: translateX(-50%) rotate(4deg);
 }
 
 .sf-landing__print--one .sf-print__caption {

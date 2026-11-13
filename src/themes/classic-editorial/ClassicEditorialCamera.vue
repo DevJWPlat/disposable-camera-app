@@ -285,4 +285,28 @@ const {
 .ce-camera__canvas {
   display: none;
 }
+
+/* Landscape: the viewfinder fills everything left of the controls, which
+   sit against the right edge. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .ce-camera { min-height: 100svh; padding: 10px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+  .ce-camera__inner {
+    display: grid;
+    width: 100%;
+    max-width: none;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    column-gap: 16px;
+  }
+  .ce-camera__head,
+  .ce-camera__roll { display: none; }
+  .ce-camera__viewfinder {
+    width: 100%;
+    height: calc(100svh - 20px - env(safe-area-inset-bottom));
+    aspect-ratio: auto;
+    margin: 0;
+  }
+  .ce-camera__controls { grid-template-columns: auto; justify-items: center; align-content: center; gap: 12px; width: auto; margin: 0; }
+  .ce-error { grid-column: 1 / -1; }
+}
 </style>

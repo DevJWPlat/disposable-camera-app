@@ -282,4 +282,32 @@ const {
 .ad-camera__canvas {
   display: none;
 }
+
+/* Landscape: the live camera still fills the screen; the count and controls
+   move into a column on the right so they don't cover the shot. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .ad-camera { padding: 14px 24px calc(14px + env(safe-area-inset-bottom)); }
+  .ad-camera .ad-inner { max-width: none; align-items: flex-start; }
+  .ad-camera__head { width: auto; text-align: left; }
+  .ad-camera__shade { background: linear-gradient(90deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0) 70%, rgba(0, 0, 0, 0.8) 100%); }
+  .ad-camera__bottom {
+    position: fixed;
+    top: 0;
+    right: max(12px, env(safe-area-inset-right));
+    bottom: 0;
+    display: flex;
+    width: auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin: 0;
+  }
+  .ad-camera__count { flex-direction: column; align-items: center; gap: 2px; }
+  .ad-camera__count strong { font-size: 34px; }
+  .ad-camera__count span { font-size: 9px; }
+  .ad-camera__controls { width: auto; max-width: none; flex-direction: column; gap: 12px; margin: 0; }
+  .ad-camera__hint { display: none; }
+  .ad-camera__message { margin: auto; }
+}
 </style>

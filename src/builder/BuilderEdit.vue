@@ -296,6 +296,22 @@ const inviteMail = computed(() => {
   return `mailto:${encodeURIComponent(invite.email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 })
 
+// ---------- drafts ----------
+const goLiveBusy = ref(false)
+const goLiveError = ref('')
+async function goLive() {
+  goLiveBusy.value = true
+  goLiveError.value = ''
+  try {
+    event.value = (await apiRequest(`/api/builder/events/${event.value.slug}/go-live`, { method: 'POST', body: '{}' })).event
+    previewKey.value++
+  } catch (err) {
+    goLiveError.value = err.message
+  } finally {
+    goLiveBusy.value = false
+  }
+}
+
 onMounted(async () => {
   try {
     const who = await apiRequest('/api/builder/me')
@@ -332,6 +348,13 @@ onMounted(async () => {
 
       <div v-else class="bd-edit">
         <form @submit.prevent="creating ? createEvent() : saveNow()">
+          <section v-if="event && event.status === 'draft'" class="bd-card bd-section">
+            <h2>Draft: not live yet</h2>
+            <p>{{ event.ownerEmail || 'A customer' }} made this event for up to {{ event.tierGuests }} guests. Only they can use its test camera, and nothing they take is kept. It goes live when they pay. If they’ve paid you another way, put it live here.</p>
+            <p v-if="goLiveError" class="bd-msg bd-msg--error">{{ goLiveError }}</p>
+            <button type="button" class="bd-btn" :disabled="goLiveBusy" @click="goLive">{{ goLiveBusy ? 'Putting live…' : 'Put live' }}</button>
+          </section>
+
           <section v-if="bespoke" class="bd-card bd-section">
             <h2>Bespoke design</h2>
             <p>This event has its own custom screens, so its theme and design are fixed. Everything else here can be changed.</p>

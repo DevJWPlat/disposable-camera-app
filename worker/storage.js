@@ -22,6 +22,9 @@ function ukDate(iso) {
   return new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', day: 'numeric', month: 'long', year: 'numeric' }).format(d)
 }
 
+// "1 photo", "3 photos"
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
 async function sendEmail(env, subject, text) {
   if (!env.RESEND_API_KEY || !env.NOTIFY_EMAIL) {
     console.log(`[storage] email skipped (no RESEND_API_KEY or NOTIFY_EMAIL): ${subject}\n${text}`)
@@ -97,7 +100,7 @@ export async function runStorageJob(env, now = new Date()) {
     const sent = await sendEmail(
       env,
       `${event.title}: photos due for deletion on ${ukDate(event.storage_until)}`,
-      `Hi Jonny,\n\n${event.title} (${event.slug}) has ${photos} photos, due for deletion on ${ukDate(event.storage_until)}.\n\n` +
+      `Hi Jonny,\n\n${event.title} (${event.slug}) has ${count(photos, 'photo')}, due for deletion on ${ukDate(event.storage_until)}.\n\n` +
         `If the organiser has asked for longer, update storage_until for this event before then.\n\n` +
         (deleting ? 'Deletion is switched on, so this will happen automatically.' : 'Deletion is in report-only mode, so nothing will be deleted yet.'),
     )
@@ -125,9 +128,9 @@ export async function runStorageJob(env, now = new Date()) {
     const { photos, sessions, keys } = await countEvent(env, event)
     if (deleting) {
       await purgeEvent(env, event, keys)
-      lines.push(`- ${event.title} (${event.slug}): deleted ${photos} photos, ${keys.length} files and ${sessions} guest records. The event's site is now closed.`)
+      lines.push(`- ${event.title} (${event.slug}): deleted ${count(photos, 'photo')}, ${count(keys.length, 'file')} and ${count(sessions, 'guest record')}. The event's site is now closed.`)
     } else {
-      lines.push(`- ${event.title} (${event.slug}): storage ended ${ukDate(event.storage_until)}. Would delete ${photos} photos, ${keys.length} files and ${sessions} guest records.`)
+      lines.push(`- ${event.title} (${event.slug}): storage ended ${ukDate(event.storage_until)}. Would delete ${count(photos, 'photo')}, ${count(keys.length, 'file')} and ${count(sessions, 'guest record')}.`)
     }
   }
 

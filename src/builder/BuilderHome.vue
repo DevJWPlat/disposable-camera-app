@@ -13,6 +13,7 @@ const events = ref([])
 function status(event) {
   if (event.purgedAt) return { label: 'Deleted', cls: 'bd-chip--closed' }
   if (!event.isActive) return { label: 'Closed', cls: 'bd-chip--closed' }
+  if (event.status === 'draft') return { label: 'Draft', cls: 'bd-chip--draft' }
   return { label: 'Live', cls: 'bd-chip--live' }
 }
 

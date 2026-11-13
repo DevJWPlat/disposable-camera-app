@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { eventConfig, eventMissing, isBuilder } from '@/config/event.js'
+import { eventConfig, eventMissing, isBuilder, isAccountApp } from '@/config/event.js'
+import { accountRoutes, accountGuard } from '@/account/routes.js'
 
 // Each theme's views load only when needed, so one event's images and code
 // aren't downloaded on another event's site.
@@ -70,7 +71,9 @@ const builderRoutes = [
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 
-const routes = isBuilder
+const routes = isAccountApp
+  ? accountRoutes
+  : isBuilder
   ? builderRoutes
   : eventMissing
   ? [{ path: '/:pathMatch(.*)*', name: 'no-event', component: NoEventView }]
@@ -85,7 +88,11 @@ const routes = isBuilder
       { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
     ]
 
-export default createRouter({
+const router = createRouter({
   history: createWebHistory(),
   routes,
 })
+
+if (isAccountApp) router.beforeEach(accountGuard)
+
+export default router

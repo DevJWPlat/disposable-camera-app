@@ -1,5 +1,8 @@
 import { runStorageJob } from './storage.js'
 import { handleBuilder, verifyOwner, isReservedSlug } from './builder.js'
+import { handleAccount, accountForEvent, revokeAccountSession, clearAccountCookie } from './account.js'
+import { PREVIEW_SHOTS } from './pricing.js'
+import { handleStripeWebhook } from './stripe.js'
 // The single app that serves every event. The event is chosen from the
 // request's hostname (see resolveEvent). The old per-event deployments run
 // worker/legacy.js until cutover.
@@ -94,6 +97,24 @@ function galleryLockedResponse(request) {
   return json(request, { ok: false, locked: true, error: 'The gallery isn’t open yet.' }, 403)
 }
 
+// Draft events (not paid for yet) only work for their owner and organisers,
+// as a test camera: a few shots, and nothing is kept.
+const isDraft = (event) => event?.status === 'draft'
+
+function draftClosedResponse(request) {
+  return json(request, { ok: false, draft: true, error: 'This camera isn’t live yet.' }, 403)
+}
+
+// Shown on a draft's own camera. The owner's note fades after a few seconds
+// so the design is fully visible; previews (?preview=) never show it.
+function previewBanner(isMember) {
+  const text = isMember
+    ? `Test camera: you can take ${PREVIEW_SHOTS} photos. They’re never saved.`
+    : 'This camera isn’t live yet.'
+  const fade = isMember ? 'animation:odc-banner-out .5s ease 5s forwards;' : ''
+  return `<style>@keyframes odc-banner-out{to{opacity:0;transform:translate(-50%,-12px);visibility:hidden}}</style><div id="odc-preview-banner" role="status" style="position:fixed;z-index:2147483000;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100% - 24px);padding:8px 14px;border-radius:999px;background:rgba(116,55,255,.94);color:#fff;font:600 12px/1.3 'DM Sans',system-ui,-apple-system,sans-serif;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.18);pointer-events:none;text-wrap:balance;${fade}">${text}</div>`
+}
+
 function createShareToken() {
   return `${crypto.randomUUID().replaceAll('-', '')}${crypto.randomUUID().replaceAll('-', '')}`
 }
@@ -160,7 +181,7 @@ async function hashPassword(password, saltHex = null, iterations = 100000) {
 
 const EVENT_COLUMNS = `
   e.id, e.slug, e.title, e.event_date, e.max_shots, e.is_active,
-  e.theme, e.settings_json, e.gallery_unlock_at, e.storage_until`
+  e.theme, e.settings_json, e.gallery_unlock_at, e.storage_until, e.status`
 
 function normaliseHost(value) {
   return String(value || '').trim().toLowerCase().replace(/\.$/, '').replace(/:\d+$/, '')
@@ -236,7 +257,7 @@ function escapeHtml(value) {
 
 // Puts the event into the page so the app knows which event it is before it
 // starts, and so shared links get the event's title in their preview.
-async function injectEvent(response, event) {
+async function injectEvent(response, event, banner = '') {
   const html = await response.text()
   const data = JSON.stringify(publicEvent(event)).replace(/</g, '\\u003c')
   const script = `<script>window.__ODC_EVENT__=${data}</script>`
@@ -251,6 +272,8 @@ async function injectEvent(response, event) {
     )
   }
 
+  if (banner) out = out.includes('</body>') ? out.replace('</body>', `${banner}</body>`) : out + banner
+
   const headers = new Headers(response.headers)
   headers.delete('content-length')
   headers.delete('etag')
@@ -258,7 +281,17 @@ async function injectEvent(response, event) {
   return new Response(out, { status: event ? response.status : 404, headers })
 }
 
+// An organiser is let in by their event password session, or by a customer
+// account (app.<domain>) that owns or organises this event.
 async function requireAdmin(request, env, event) {
+  const viaPassword = await requirePasswordAdmin(request, env, event)
+  if (viaPassword) return viaPassword
+  const account = await accountForEvent(request, env, event)
+  if (!account) return null
+  return { id: `account:${account.id}`, email: account.email, eventId: event.id, sessionId: null, role: account.role }
+}
+
+async function requirePasswordAdmin(request, env, event) {
   const token = parseCookies(request)[cookieName(env)]
   if (!token) return null
 
@@ -523,6 +556,19 @@ export default {
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } })
     }
 
+    // Customer accounts: app.<APP_DOMAIN> (sign in, your events).
+    if ((appDomain && host === `app.${appDomain}`) || (isLocalHost(host) && env.ALLOW_DEV_ACCOUNT === "true")) {
+      if (url.pathname === '/api/stripe/webhook' && request.method === 'POST') return handleStripeWebhook(request, env)
+      if (url.pathname.startsWith('/api/account/') || url.pathname === '/api/account') return handleAccount(request, env, url)
+      if (url.pathname.startsWith('/api/')) return json(request, { ok: false, error: 'Not found' }, 404)
+      const page = await env.ASSETS.fetch(new Request(new URL('/', url), request))
+      const html = (await page.text())
+        .replace('</head>', '<script>window.__ODC_ACCOUNT__=true;window.__ODC_EVENT__=null</script></head>')
+        .replace(/<title>[\s\S]*?<\/title>/i, '<title>Online Disposable Camera</title>')
+        .replace(/<meta name="theme-color" content="[^"]*"/i, '<meta name="theme-color" content="#f7f5ef"')
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } })
+    }
+
     let eventPromise = null
     const getEvent = () => (eventPromise ||= resolveEvent(request, env))
 
@@ -584,6 +630,8 @@ export default {
         if (!event) {
           return json(request, { ok: false, error: 'Event is not available' }, 404)
         }
+        const draft = isDraft(event)
+        if (draft && !(await accountForEvent(request, env, event))) return draftClosedResponse(request)
 
         const existing = await env.DB.prepare(
           `SELECT id, event_id, device_token, shots_taken, shots_remaining, status, created_at, updated_at
@@ -596,7 +644,8 @@ export default {
 
         const sessionId = crypto.randomUUID()
         const now = new Date().toISOString()
-        const maxShots = Number(event.max_shots || 25)
+        const fullRoll = Number(event.max_shots || 25)
+        const maxShots = draft ? Math.min(PREVIEW_SHOTS, fullRoll) : fullRoll
 
         await env.DB.prepare(
           `INSERT INTO sessions (
@@ -642,26 +691,35 @@ export default {
 
         const photoId = crypto.randomUUID()
         const now = new Date().toISOString()
+
+        // Test camera on a draft: count the shot, but never store the photo.
+        const draft = isDraft(event)
+        if (draft && !(await accountForEvent(request, env, event))) return draftClosedResponse(request)
+
         const rawExtension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : ''
         const extension = /^[a-z0-9]{1,5}$/.test(rawExtension) ? rawExtension : 'jpg'
         const r2Key = `events/${event.id}/photos/session-${session.id}/${photoId}.${extension}`
 
-        await env.PHOTOS.put(r2Key, file.stream(), {
-          httpMetadata: { contentType: file.type || 'image/jpeg' },
-        })
+        if (!draft) {
+          await env.PHOTOS.put(r2Key, file.stream(), {
+            httpMetadata: { contentType: file.type || 'image/jpeg' },
+          })
+        }
 
         let thumbnailR2Key = null
-        if (thumbnailFile instanceof File && thumbnailFile.size > 0) {
+        if (!draft && thumbnailFile instanceof File && thumbnailFile.size > 0) {
           thumbnailR2Key = `events/${event.id}/thumbs/session-${session.id}/${photoId}.jpg`
           await env.PHOTOS.put(thumbnailR2Key, thumbnailFile.stream(), {
             httpMetadata: { contentType: 'image/jpeg' },
           })
         }
 
-        await env.DB.prepare(
-          `INSERT INTO photos (id, event_id, session_id, r2_key, thumbnail_r2_key, uploaded_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        ).bind(photoId, event.id, session.id, r2Key, thumbnailR2Key, now).run()
+        if (!draft) {
+          await env.DB.prepare(
+            `INSERT INTO photos (id, event_id, session_id, r2_key, thumbnail_r2_key, uploaded_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          ).bind(photoId, event.id, session.id, r2Key, thumbnailR2Key, now).run()
+        }
 
         const nextTaken = Number(session.shots_taken) + 1
         const nextRemaining = Math.max(Number(session.shots_remaining) - 1, 0)
@@ -680,7 +738,7 @@ export default {
 
         return json(request, {
           ok: true,
-          photo: { id: photoId },
+          photo: { id: photoId, ...(draft ? { kept: false } : {}) },
           session: updatedSession,
         })
       } catch (error) {
@@ -1129,7 +1187,13 @@ export default {
         ).bind(new Date().toISOString(), tokenHash).run()
       }
 
-      return json(request, { ok: true }, 200, { 'Set-Cookie': clearSessionCookie(env) })
+      // Signing out of a dashboard also signs the customer account out, otherwise
+      // the account would sign them straight back in.
+      await revokeAccountSession(request, env)
+      const headers = new Headers({ 'Content-Type': 'application/json', ...corsHeaders(request) })
+      headers.append('Set-Cookie', clearSessionCookie(env))
+      headers.append('Set-Cookie', clearAccountCookie(request, env))
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers })
     }
 
     if (url.pathname.startsWith('/api/admin/')) {
@@ -1305,7 +1369,10 @@ export default {
     const assetResponse = await env.ASSETS.fetch(request)
     const contentType = assetResponse.headers.get('Content-Type') || ''
     if (request.method === 'GET' && contentType.includes('text/html')) {
-      return injectEvent(assetResponse, await getEvent())
+      const event = await getEvent()
+      const inPreview = url.searchParams.has('preview')
+      const banner = isDraft(event) && !inPreview ? previewBanner(Boolean(await accountForEvent(request, env, event))) : ''
+      return injectEvent(assetResponse, event, banner)
     }
     return assetResponse
   },

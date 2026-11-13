@@ -21,6 +21,9 @@ export const eventMissing = runtime === null
 // The admin builder at admin.<domain> (the Worker sets this flag).
 export const isBuilder = hasWindow && window.__ODC_BUILDER__ === true
 
+// Customer accounts at app.<domain> (the Worker sets this flag).
+export const isAccountApp = hasWindow && window.__ODC_ACCOUNT__ === true
+
 const fallbackKey = import.meta.env.VITE_EVENT || 'sophies-last-rodeo'
 
 const noEvent = {

@@ -346,4 +346,19 @@ const {
 .sf-camera__canvas {
   display: none;
 }
+
+/* Landscape: the print fills everything left of the controls, which sit
+   against the right edge. Photos are taken the way the phone is held. */
+@media (orientation: landscape) and (max-height: 600px) {
+  .sf-camera { padding: 16px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  .sf-camera .sf-inner { max-width: none; }
+  .sf-camera__head,
+  .sf-camera__intro { display: none; }
+  .sf-camera__body { flex: 1; flex-direction: row; align-items: center; gap: 16px; margin: 0; }
+  .sf-camera__print { flex: 1; width: auto; margin: 0; padding: 7px 7px 30px; transform: rotate(-0.6deg); }
+  .sf-camera__frame { width: 100%; height: calc(100svh - 26px - 37px - env(safe-area-inset-bottom)); aspect-ratio: auto; }
+  .sf-camera__caption { bottom: 6px; font-size: 14px; }
+  .sf-camera__controls { width: auto; max-width: none; flex: 0 0 auto; flex-direction: column; gap: 12px; margin: 0; }
+  .sf-error { position: absolute; bottom: 8px; left: 0; right: 0; }
+}
 </style>
