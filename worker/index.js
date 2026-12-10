@@ -556,6 +556,30 @@ export default {
       return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } })
     }
 
+    // Read-only design previews for the isolated local account editor.
+    if (isLocalHost(host) && env.ALLOW_DEV_ACCOUNT === "true" && request.method === 'GET') {
+      const imageMatch = url.pathname.match(/^\/__dev\/account-preview\/([a-z0-9-]+)\/image\/([a-z0-9][a-z0-9._-]{0,80})$/i)
+      const slug = url.pathname === '/' ? url.searchParams.get('odcLocalPreview') : imageMatch?.[1]
+      if (slug) {
+        const event = await env.DB.prepare(
+          `SELECT ${EVENT_COLUMNS} FROM events e WHERE e.slug = ? AND e.is_active = 1 LIMIT 1`,
+        ).bind(slug).first()
+        if (!event || !(await accountForEvent(request, env, event))) {
+          return textResponse(request, 'Preview not available', 404, { 'Cache-Control': 'no-store' })
+        }
+        if (imageMatch) {
+          const object = await env.PHOTOS.get(`events/${event.id}/theme/${imageMatch[2]}`)
+          if (!object) return textResponse(request, 'Image not found', 404)
+          const headers = new Headers()
+          object.writeHttpMetadata(headers)
+          headers.set('Cache-Control', 'no-store')
+          return new Response(object.body, { headers })
+        }
+        const page = await env.ASSETS.fetch(new Request(new URL('/', url), request))
+        return injectEvent(page, event)
+      }
+    }
+
     // Customer accounts: app.<APP_DOMAIN> (sign in, your events).
     if ((appDomain && host === `app.${appDomain}`) || (isLocalHost(host) && env.ALLOW_DEV_ACCOUNT === "true")) {
       if (url.pathname === '/api/stripe/webhook' && request.method === 'POST') return handleStripeWebhook(request, env)

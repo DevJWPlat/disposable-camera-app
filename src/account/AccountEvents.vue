@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { apiRequest } from '@/composables/api.js'
 import { longDate } from '@/composables/eventFormat.js'
 import { themeLabel } from '@/builder/themeFields.js'
@@ -14,6 +14,20 @@ const passArriving = ref(false)
 const loading = ref(true)
 const error = ref('')
 const events = ref([])
+const filter = ref('all')
+const filters = computed(() => [
+  { key: 'all', label: 'All events', count: events.value.length },
+  { key: 'live', label: 'Live', count: events.value.filter(e => e.status === 'live').length },
+  { key: 'draft', label: 'Drafts', count: events.value.filter(e => e.status === 'draft').length },
+  { key: 'past', label: 'Closed', count: events.value.filter(e => ['closed', 'deleted'].includes(e.status)).length },
+])
+const visibleEvents = computed(() => events.value.filter(e =>
+  filter.value === 'all' || (filter.value === 'past' ? ['closed', 'deleted'].includes(e.status) : e.status === filter.value)
+))
+const coverThemes = ['classic-editorial', 'soft-film', 'after-dark']
+function coverTheme(event) {
+  return coverThemes.includes(event.theme) ? event.theme : 'bespoke'
+}
 
 const STATUS = {
   live: { label: 'Live', cls: 'ac-chip--live' },
@@ -54,11 +68,12 @@ onMounted(async () => {
   <div class="ac">
     <AccountHeader />
 
-    <main class="ac-wrap ac-page">
+    <main class="ac-wrap ac-page ac-dashboard">
       <div class="ac-page__head">
         <div>
           <p class="ac-kicker">{{ firstName() ? `HI ${firstName().toUpperCase()}` : 'YOUR ACCOUNT' }}</p>
           <h1 class="ac-h1 ac-h1--big">Your events</h1>
+          <p class="ac-lead">Create, manage and relive your favourite moments.</p>
         </div>
         <RouterLink class="ac-btn ac-btn--primary" to="/events/new">Create an event <span aria-hidden="true">→</span></RouterLink>
       </div>
@@ -67,14 +82,30 @@ onMounted(async () => {
       <p v-if="loading" class="ac-lead">Loading your events…</p>
       <p v-else-if="error" class="ac-error" role="alert">{{ error }}</p>
 
-      <div v-else class="ac-events">
+      <template v-else>
+        <div v-if="events.length" class="ac-dashboard__filters" role="group" aria-label="Filter events">
+          <button v-for="item in filters" :key="item.key" type="button"
+            :class="{ 'is-active': filter === item.key }" :aria-pressed="filter === item.key"
+            @click="filter = item.key">{{ item.label }} <span>{{ item.count }}</span></button>
+        </div>
+        <div v-if="events.length && !visibleEvents.length" class="ac-card ac-filter-empty">
+          <h2 class="ac-h2">No events here yet</h2>
+          <p class="ac-lead">Choose another filter to see your events.</p>
+          <button class="ac-btn ac-btn--ghost ac-btn--small" type="button" @click="filter = 'all'">View all events</button>
+        </div>
+        <div class="ac-events">
         <RouterLink v-if="!events.length" class="ac-card ac-new-card" to="/events/new">
           <span class="ac-new-card__plus" aria-hidden="true">+</span>
           <h2 class="ac-h2">Create your first event</h2>
           <p class="ac-lead">Pick a design, add your details and try the camera yourself. You only pay when you’re ready to go&nbsp;live.</p>
         </RouterLink>
 
-        <article v-for="event in events" :key="event.slug" class="ac-card ac-event">
+        <article v-for="event in visibleEvents" :key="event.slug" class="ac-card ac-event">
+          <div class="ac-event__cover" :class="`ac-event__cover--${coverTheme(event)}`" aria-hidden="true">
+            <span class="ac-event__cover-label">DISPOSABLE CAMERA</span>
+            <span class="ac-event__cover-title">{{ event.title }}</span>
+            <span class="ac-event__cover-theme">{{ themeLabel(event.theme) }}</span>
+          </div>
           <div class="ac-event__top">
             <span class="ac-chip" :class="chip(event).cls">{{ chip(event).label }}</span>
             <span class="ac-event__role">{{ event.role === 'owner' ? 'Owner' : 'Organiser' }}</span>
@@ -98,7 +129,8 @@ onMounted(async () => {
             <RouterLink class="ac-link" :to="`/events/${event.slug}`">Edit event</RouterLink>
           </div>
         </article>
-      </div>
+        </div>
+      </template>
 
       <PassCard v-if="!loading && !error" class="ac-pass--page" />
     </main>

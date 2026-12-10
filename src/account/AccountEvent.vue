@@ -20,15 +20,49 @@ const loading = ref(true)
 const loadError = ref('')
 const event = ref(null)
 const previewKey = ref(0)
+const previewDialog = ref(null)
+const previewOpen = ref(false)
+const localEditor = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+const localPreviewPath = computed(() => event.value ? `/__dev/account-preview/${encodeURIComponent(event.value.slug)}` : '')
+function openPreview() { previewOpen.value = true; previewDialog.value?.showModal() }
+function closePreview() { previewDialog.value?.close() }
 const uploads = reactive({})
 const form = reactive({ theme: '', title: '', eventDate: '', galleryUnlockLocal: '', tierGuests: 50, settings: {} })
 
 const themeName = () => (event.value?.bespoke ? 'Custom design' : themeLabel(form.theme))
 const isDraft = computed(() => event.value?.status === 'draft')
 const isOwner = computed(() => event.value?.role === 'owner')
+const activeTab = ref('design')
+const editorTabs = computed(() => [
+  { key: 'design', label: 'Design' },
+  { key: 'details', label: 'Event details' },
+  { key: 'gallery', label: 'Gallery' },
+  { key: 'share', label: 'Share & test' },
+  ...(isDraft.value ? [{ key: 'purchase', label: 'Go live' }] : []),
+])
+const activeTabIndex = computed(() =>
+  editorTabs.value.findIndex(tab => tab.key === activeTab.value)
+)
+const previousTab = computed(() =>
+  editorTabs.value[activeTabIndex.value - 1] || null
+)
+const nextTab = computed(() =>
+  editorTabs.value[activeTabIndex.value + 1] || null
+)
+
+function navigateTab(key) {
+  activeTab.value = key
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+watch(isDraft, (draft) => {
+  if (!draft && activeTab.value === 'purchase') activeTab.value = 'share'
+})
 const fields = computed(() => (event.value?.bespoke ? [] : THEME_FIELDS[form.theme] || []))
 const cameraUrl = computed(() => (event.value ? `https://${event.value.host}/` : ''))
-const previewUrl = computed(() => `${cameraUrl.value}?preview=${previewKey.value}`)
+const previewUrl = computed(() => localEditor
+  ? `/?odcLocalPreview=${encodeURIComponent(event.value?.slug || '')}&preview=${previewKey.value}`
+  : `${cameraUrl.value}?preview=${previewKey.value}`)
 const quote = computed(() => (isDraft.value ? quoteFor(form.tierGuests) : null))
 const overBooked = computed(() => event.value && !isDraft.value && event.value.tierGuests && event.value.guests > event.value.tierGuests)
 
@@ -68,6 +102,7 @@ let inFlight = null
 async function saveNow() {
   if (!event.value) return
   clearTimeout(timer)
+  if (inFlight) await inFlight
   const body = JSON.stringify(payload())
   if (body === lastSaved) {
     if (saveState.value === 'pending') saveState.value = 'saved'
@@ -78,7 +113,6 @@ async function saveNow() {
     saveError.value = 'Your event needs a name.'
     return
   }
-  if (inFlight) await inFlight
   saveState.value = 'saving'
   saveError.value = ''
   inFlight = apiRequest(`/api/account/events/${event.value.slug}`, { method: 'PUT', body })
@@ -116,11 +150,22 @@ const statusText = computed(() => ({
 }[saveState.value] || ''))
 
 // ---------- design ----------
+function friendlyLabel(label) {
+  return ({
+    'square photo under the names': 'Welcome photo',
+    'big welcome word': 'Welcome heading',
+    'line under the welcome': 'Welcome message',
+    'big line near the button': 'Main message',
+    'small line under it': 'Supporting message',
+  })[String(label).toLowerCase()] || label
+}
 const fieldValue = (path) => getPath(form.settings, path) ?? ''
 const setField = (path, value) => setPath(form.settings, path, value)
 function photoUrl(path) {
   const name = getPath(form.settings, path)
-  return name && event.value ? `https://${event.value.host}/api/event/image/${encodeURIComponent(name)}` : ''
+  return name && event.value ? (localEditor
+    ? `${localPreviewPath.value}/image/${encodeURIComponent(name)}`
+    : `https://${event.value.host}/api/event/image/${encodeURIComponent(name)}`) : ''
 }
 
 async function uploadPhoto(path, fileEvent) {
@@ -172,13 +217,45 @@ async function resetPreview() {
 }
 
 // ---------- go live ----------
+const cancelBusy = ref(false)
+
+async function cancelCheckout() {
+  if (cancelBusy.value || payBusy.value) return
+  cancelBusy.value = true
+  payMessage.value = ''
+
+  try {
+    await saveNow()
+    if (saveState.value === 'error') {
+      payMessage.value = 'Please save your changes before cancelling checkout.'
+      return
+    }
+
+    const data = await apiRequest(
+      `/api/account/events/${event.value.slug}/cancel-checkout`,
+      { method: 'POST', body: '{}' }
+    )
+
+    event.value = data.event
+    confirmDelete.value = false
+    deleteError.value = ''
+    payMessage.value = 'Checkout cancelled. No payment has been taken.'
+  } catch (err) {
+    payMessage.value = err.message
+  } finally {
+    cancelBusy.value = false
+  }
+}
+
 const payBusy = ref(false)
 const payMessage = ref('')
 async function goLive() {
-  await saveNow()
+  if (payBusy.value || cancelBusy.value) return
   payBusy.value = true
   payMessage.value = ''
   try {
+    await saveNow()
+    if (saveState.value === 'error') return
     if (quote.value?.includedInPass) {
       const data = await apiRequest(`/api/account/events/${event.value.slug}/go-live`, { method: 'POST', body: '{}' })
       loadEvent(data.event)
@@ -192,8 +269,9 @@ async function goLive() {
     }
   } catch (err) {
     payMessage.value = err.message
+  } finally {
+    payBusy.value = false
   }
-  payBusy.value = false
 }
 
 // ---------- back from Stripe ----------
@@ -253,7 +331,7 @@ onMounted(async () => {
   <div class="ac">
     <AccountHeader />
 
-    <main class="ac-wrap ac-page">
+    <main class="ac-wrap ac-page ac-editor">
       <RouterLink class="ac-back" to="/"><span aria-hidden="true">←</span> Your events</RouterLink>
 
       <p v-if="loading" class="ac-lead">Loading…</p>
@@ -269,15 +347,54 @@ onMounted(async () => {
           <p class="ac-save" :class="`ac-save--${saveState}`" role="status">{{ statusText }}</p>
         </div>
 
-        <p v-if="returning === 'paid'" class="ac-banner" role="status">Payment received, thank you. Putting your camera live…</p>
-        <p v-else-if="returning === 'pass'" class="ac-banner" role="status">Thanks for getting the yearly pass. Setting it up…</p>
-        <p v-else-if="returning === 'slow'" class="ac-banner ac-banner--warn" role="status">Your payment went through, but it’s taking a little longer than usual to confirm. Your camera will go live in a few minutes, and I’ll email you when it does.</p>
-        <p v-else-if="justWentLive" class="ac-banner ac-banner--good" role="status">Your camera is live. I’ve emailed you the link, and your guests can start taking photos.</p>
+        <p v-if="returning === 'paid'" class="ac-banner" role="status">Checking your payment and preparing your camera…</p>
+        <p v-else-if="returning === 'pass'" class="ac-banner" role="status">Checking your yearly pass payment…</p>
+        <p v-else-if="returning === 'slow'" class="ac-banner ac-banner--warn" role="status">We’re still waiting for payment confirmation. Please don’t pay again. Refresh this page in a moment to check your event, or contact us if you need help.</p>
+        <section v-else-if="justWentLive" class="ac-card ac-activation" role="status">
+          <div class="ac-activation__icon" aria-hidden="true">✓</div>
+          <h2 class="ac-h2">Your camera is live!</h2>
+          <p class="ac-lead">
+            You're ready to capture memories with your guests.
+          </p>
+          <div v-if="!localEditor" class="ac-linkbox">
+            <span>{{ event.host }}</span>
+            <button class="ac-btn ac-btn--ghost ac-btn--small"
+              type="button" @click="copyLink">
+              {{ copied ? 'Copied' : 'Copy link' }}
+            </button>
+          </div>
+          <div class="ac-actions">
+            <button class="ac-btn ac-btn--primary"
+              type="button"
+              @click="navigateTab('share'); justWentLive = false">
+              Share your camera
+            </button>
+            <button class="ac-btn ac-btn--ghost"
+              type="button"
+              @click="navigateTab('design'); justWentLive = false">
+              Continue editing
+            </button>
+          </div>
+          <p v-if="localEditor" class="ac-small">
+            Public camera links are unavailable in local design mode.
+          </p>
+        </section>
+
+        <nav class="ac-editor-tabs" aria-label="Event settings">
+          <button
+            v-for="tab in editorTabs"
+            :key="tab.key"
+            type="button"
+            :class="{ 'is-active': activeTab === tab.key }"
+            :aria-pressed="activeTab === tab.key"
+            @click="navigateTab(tab.key)"
+          >{{ tab.label }}</button>
+        </nav>
 
         <div class="ac-setup">
           <div class="ac-setup__main">
             <!-- Live: the essentials first -->
-            <section v-if="!isDraft" class="ac-card ac-section">
+            <section v-if="!isDraft" v-show="activeTab === 'share'" class="ac-card ac-section">
               <h2 class="ac-h3">Your camera is live</h2>
               <p class="ac-small ac-small--tight">Guests scan your QR code or open {{ event.host }}.<template v-if="event.galleryUnlockAt"> Your gallery opens on {{ longDateTime(event.galleryUnlockAt) }}.</template></p>
               <dl class="ac-event__stats">
@@ -285,22 +402,24 @@ onMounted(async () => {
                 <div><dt>Photos</dt><dd>{{ event.photos }}</dd></div>
               </dl>
               <p v-if="overBooked" class="ac-note">More guests have joined than you booked for. Nobody is turned away, but get in touch and I’ll upgrade you to the right&nbsp;size.</p>
-              <div class="ac-actions">
+              <p v-if="localEditor" class="ac-note">Public camera and organiser links are unavailable in local design mode.</p>
+              <div v-else class="ac-actions">
                 <a class="ac-btn ac-btn--primary" :href="`${cameraUrl}admin`">Open dashboard</a>
                 <a class="ac-link" :href="cameraUrl" target="_blank" rel="noopener">View camera <span aria-hidden="true">↗</span></a>
               </div>
             </section>
 
             <!-- Draft: try it -->
-            <section v-if="isDraft" class="ac-card ac-section">
+            <section v-if="isDraft" v-show="activeTab === 'share'" class="ac-card ac-section">
               <h2 class="ac-h3">Try it on your phone</h2>
               <p class="ac-small ac-small--tight">Open your camera and take up to {{ event.previewShots }} test photos, just like a guest would. Test photos are never saved and don’t count as&nbsp;guests.</p>
-              <div class="ac-linkbox">
+              <p v-if="localEditor" class="ac-note">Local design preview only. The public camera link is not connected to this local event.</p>
+              <div v-else class="ac-linkbox">
                 <span>{{ event.host }}</span>
                 <button class="ac-btn ac-btn--ghost ac-btn--small" type="button" @click="copyLink">{{ copied ? 'Copied' : 'Copy link' }}</button>
                 <a class="ac-btn ac-btn--primary ac-btn--small" :href="cameraUrl" target="_blank" rel="noopener">Open</a>
               </div>
-              <p class="ac-small">
+              <p v-if="!localEditor" class="ac-small">
                 Used all your test shots?
                 <button class="ac-textbtn" type="button" :disabled="resetState === 'busy'" @click="resetPreview">Start the test again</button>
                 <span v-if="resetState === 'done'" class="ac-ok"> Done. Reload the camera for a fresh&nbsp;roll.</span>
@@ -308,8 +427,9 @@ onMounted(async () => {
               </p>
             </section>
 
-            <section class="ac-card ac-section">
-              <h2 class="ac-h3">Design</h2>
+            <section v-show="activeTab === 'design'" class="ac-card ac-section">
+              <h2 class="ac-h3">Personalise your design</h2>
+              <p class="ac-small ac-small--tight">Choose a theme and make it your own. The preview updates after saving.</p>
               <template v-if="event.bespoke">
                 <p class="ac-small ac-small--tight">Your event has a design made just for it, so there’s nothing to change here.</p>
               </template>
@@ -332,7 +452,7 @@ onMounted(async () => {
                 <div class="ac-fields">
                   <template v-for="field in fields" :key="`${form.theme}-${field.path}`">
                     <div v-if="field.type === 'photo'" class="ac-field">
-                      <span>{{ field.label.toUpperCase() }}</span>
+                      <span>{{ friendlyLabel(field.label).toUpperCase() }}</span>
                       <div class="ac-photo">
                         <div class="ac-photo__thumb" :style="photoUrl(field.path) ? { backgroundImage: `url(${photoUrl(field.path)})` } : {}">
                           <span v-if="!photoUrl(field.path)">Sample photo</span>
@@ -348,7 +468,7 @@ onMounted(async () => {
                       </div>
                     </div>
                     <label v-else class="ac-field">
-                      <span>{{ field.label.toUpperCase() }}</span>
+                      <span>{{ friendlyLabel(field.label).toUpperCase() }}</span>
                       <textarea
                         v-if="field.type === 'textarea'"
                         rows="3"
@@ -369,8 +489,9 @@ onMounted(async () => {
               </template>
             </section>
 
-            <section class="ac-card ac-section">
-              <h2 class="ac-h3">Details</h2>
+            <section v-show="activeTab === 'details'" class="ac-card ac-section">
+              <h2 class="ac-h3">Event details</h2>
+              <p class="ac-small ac-small--tight">Manage your event name, date and guest package.</p>
               <div class="ac-fields">
                 <label class="ac-field">
                   <span>EVENT NAME</span>
@@ -381,12 +502,7 @@ onMounted(async () => {
                     <span>DATE</span>
                     <BdDateField v-model="form.eventDate" />
                   </div>
-                  <div class="ac-field">
-                    <span>GALLERY OPENS</span>
-                    <BdDateField v-model="form.galleryUnlockLocal" with-time placeholder="Choose a date and time" />
-                    <small>Photos stay a surprise until then, even for&nbsp;you.</small>
-                    <p v-if="unlockWarning" class="ac-error">{{ unlockWarning }}</p>
-                  </div>
+
                 </div>
                 <div class="ac-field">
                   <span>GUESTS</span>
@@ -400,28 +516,76 @@ onMounted(async () => {
               </div>
             </section>
 
+            <section v-show="activeTab === 'gallery'" class="ac-card ac-section">
+              <h2 class="ac-h3">Gallery settings</h2>
+              <p class="ac-small ac-small--tight">Choose when everyone can relive the memories.</p>
+              <div class="ac-fields">
+                  <div class="ac-field">
+                    <span>GALLERY OPENS</span>
+                    <BdDateField v-model="form.galleryUnlockLocal" with-time placeholder="Choose a date and time" />
+                    <small>Photos stay a surprise until then, even for&nbsp;you.</small>
+                    <p v-if="unlockWarning" class="ac-error">{{ unlockWarning }}</p>
+                  </div>
+              </div>
+            </section>
+
             <!-- Draft: go live -->
-            <section v-if="isDraft" class="ac-card ac-section ac-golive">
-              <h2 class="ac-h3">Go live</h2>
+            <section v-if="isDraft" v-show="activeTab === 'purchase'" class="ac-card ac-section ac-golive">
+              <h2 class="ac-h2">Ready to go live?</h2>
+              <p class="ac-small ac-small--tight">
+                Activate your personalised camera and start
+                capturing memories with your guests.
+              </p>
               <template v-if="!isOwner">
                 <p class="ac-small ac-small--tight">The person who created this event puts it live when they’re&nbsp;ready.</p>
               </template>
               <template v-else-if="quote">
+                <div class="ac-purchase-summary">
+                <p class="ac-purchase-summary__label">YOUR EVENT PACKAGE</p>
                 <div class="ac-golive__row">
                   <div>
                     <p class="ac-golive__what">Up to {{ quote.guests }} guests · {{ themeName() }}</p>
-                    <p class="ac-small ac-small--tight">25 photos per guest, a private gallery for you, and everything kept for three&nbsp;months.</p>
+                    <p class="ac-small ac-small--tight">{{ form.title }}</p>
                   </div>
                   <p class="ac-golive__price">
                     <template v-if="quote.includedInPass"><strong>£0</strong><span>with your pass</span></template>
                     <template v-else><strong>{{ money(quote.payPence) }}</strong><span>{{ quote.payPence < quote.fullPence ? 'with your pass' : 'one-off' }}</span></template>
                   </p>
                 </div>
-                <button class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="payBusy" @click="goLive">
-                  {{ payBusy ? 'One moment…' : quote.includedInPass ? 'Go live' : `Pay ${money(quote.payPence)} and go live` }}
+                <ul class="ac-purchase-features">
+                  <li>25 photographs per guest</li>
+                  <li>Your personalised camera design</li>
+                  <li>No app download for guests</li>
+                  <li>Private event gallery</li>
+                  <li>Three months of photo storage</li>
+                </ul>
+                </div>
+                <button class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="payBusy || cancelBusy" @click="goLive">
+                  {{ payBusy ? 'One moment…' : quote.includedInPass ? 'Go live' : `Continue to checkout · ${money(quote.payPence)}` }}
                 </button>
+                <div v-if="event.checkoutPending" class="ac-checkout-pending">
+                  <strong>You have an outstanding checkout.</strong>
+                  <p class="ac-small">
+                    Continue with your payment, or cancel the checkout
+                    if you've changed your mind.
+                  </p>
+                  <button
+                    type="button"
+                    class="ac-btn ac-btn--ghost ac-btn--small"
+                    :disabled="cancelBusy || payBusy"
+                    @click="cancelCheckout"
+                  >
+                    {{ cancelBusy ? 'Cancelling…' : 'Cancel checkout' }}
+                  </button>
+                </div>
                 <p v-if="payMessage" class="ac-note" role="status">{{ payMessage }}</p>
-                <PassCard :quote="quote" compact />
+                <p v-if="!quote.includedInPass" class="ac-purchase-secure">
+                  Secure payment powered by Stripe
+                </p>
+                <details v-if="!quote.includedInPass" class="ac-purchase-pass">
+                  <summary>Planning multiple events? Explore the yearly pass.</summary>
+                  <PassCard :quote="quote" compact />
+                </details>
               </template>
               <p class="ac-delete">
                 <button v-if="!confirmDelete" class="ac-textbtn ac-textbtn--muted" type="button" @click="confirmDelete = true">Delete this draft</button>
@@ -430,19 +594,274 @@ onMounted(async () => {
                   <button class="ac-textbtn ac-textbtn--danger" type="button" @click="deleteDraft">Yes, delete it</button>
                   <button class="ac-textbtn ac-textbtn--muted" type="button" @click="confirmDelete = false">Keep it</button>
                 </template>
-                <span v-if="deleteError" class="ac-error"> {{ deleteError }}</span>
+                <span v-if="deleteError" class="ac-error"><span class="ac-delete-error"> {{ deleteError }}</span></span>
               </p>
             </section>
+            <div class="ac-editor-pagination">
+              <button
+                v-if="previousTab"
+                class="ac-btn ac-btn--ghost"
+                type="button"
+                @click="navigateTab(previousTab.key)"
+              >
+                <span aria-hidden="true">←</span> Back
+              </button>
+
+              <span class="ac-editor-pagination__step">
+                Step {{ activeTabIndex + 1 }} of {{ editorTabs.length }}
+              </span>
+
+              <button
+                v-if="nextTab"
+                class="ac-btn ac-btn--primary"
+                type="button"
+                @click="navigateTab(nextTab.key)"
+              >
+                Next: {{ nextTab.label }}
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
           </div>
 
           <aside class="ac-setup__preview" aria-label="Preview">
             <div class="ac-phone">
-              <iframe :key="previewKey" :src="previewUrl" title="Your camera" loading="lazy"></iframe>
+              <iframe :key="previewKey" :src="previewUrl" title="Your camera design" tabindex="-1" inert></iframe>
             </div>
             <p class="ac-small ac-small--center">Updates as you make changes.</p>
           </aside>
         </div>
+        <div class="ac-editor-mobilebar">
+          <button class="ac-btn ac-btn--primary ac-btn--block" type="button" @click="openPreview">Preview camera</button>
+        </div>
+        <dialog ref="previewDialog" class="ac-editor-dialog" @close="previewOpen = false" aria-label="Camera design preview">
+          <div class="ac-editor-dialog__head">
+            <strong>Camera preview</strong>
+            <button class="ac-btn ac-btn--ghost ac-btn--small" type="button" @click="closePreview">Close</button>
+          </div>
+          <div class="ac-phone">
+            <iframe v-if="previewOpen" :key="previewKey" :src="previewUrl" title="Camera design preview" tabindex="-1" inert></iframe>
+          </div>
+          <p class="ac-small ac-small--center">{{ statusText }}</p>
+        </dialog>
       </template>
     </main>
   </div>
 </template>
+
+<style scoped>
+.ac-purchase-summary {
+  margin: 24px 0;
+  padding: 24px;
+  border: 1px solid var(--ac-line);
+  border-radius: 20px;
+  background: #fff;
+}
+.ac-purchase-summary__label {
+  margin: 0;
+  color: var(--ac-muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .14em;
+}
+.ac-purchase-summary .ac-golive__price strong {
+  color: var(--ac-purple);
+}
+.ac-purchase-features {
+  display: grid;
+  gap: 12px;
+  margin: 20px 0 0;
+  padding: 20px 0 0;
+  border-top: 1px solid var(--ac-line);
+  list-style: none;
+}
+.ac-purchase-features li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 14px;
+}
+.ac-purchase-features li::before {
+  content: '✓';
+  color: #1e7b3c;
+  font-weight: 800;
+}
+.ac-purchase-secure {
+  text-align: center;
+  color: var(--ac-muted);
+  font-size: 12px;
+  margin-top: 14px;
+}
+.ac-purchase-pass {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--ac-line);
+}
+.ac-purchase-pass summary {
+  cursor: pointer;
+  color: var(--ac-purple);
+  font-size: 14px;
+  font-weight: 700;
+}
+.ac-activation {
+  margin-bottom: 28px;
+  background: #fff;
+  border-color: rgba(116,55,255,.25);
+}
+.ac-activation__icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: #eee7ff;
+  color: var(--ac-purple);
+  font-size: 26px;
+  font-weight: 800;
+  margin-bottom: 18px;
+}
+@media (max-width: 620px) {
+  .ac-purchase-summary { padding: 18px; }
+  .ac-golive .ac-btn--block {
+    white-space: normal;
+    min-height: 54px;
+  }
+  .ac-activation .ac-actions .ac-btn {
+    width: 100%;
+  }
+}
+
+.ac-editor-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 20px 0;
+}
+.ac-editor-pagination__step {
+  flex: 1;
+  color: var(--ac-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ac-editor-pagination .ac-btn {
+  min-height: 48px;
+}
+@media (max-width: 620px) {
+  .ac-editor-pagination__step {
+    order: -1;
+    flex: 0 0 100%;
+    text-align: center;
+  }
+  .ac-editor-pagination .ac-btn--primary {
+    flex: 1;
+    padding-inline: 16px;
+    white-space: normal;
+  }
+}
+
+.ac-editor-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 28px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ac-line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.ac-editor-tabs button {
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  padding: 12px 20px;
+  min-height: 46px;
+  color: var(--ac-muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ac-editor-tabs button:hover {
+  background: #eee7ff;
+  color: var(--ac-purple);
+}
+.ac-editor-tabs button.is-active {
+  background: var(--ac-purple);
+  color: #fff;
+}
+.ac-editor .ac-setup__main {
+  min-width: 0;
+}
+@media (max-width: 620px) {
+  .ac-editor-tabs {
+    gap: 4px;
+    margin-bottom: 18px;
+  }
+  .ac-editor-tabs button {
+    padding: 10px 14px;
+    font-size: 13px;
+  }
+}
+
+.ac-editor .ac-setup__preview iframe, .ac-editor-dialog iframe { pointer-events: none; }
+.ac-editor-mobilebar { display: none; }
+.ac-editor-dialog { width: min(100% - 24px, 420px); max-height: calc(100dvh - 24px); overflow: auto; border: 1px solid var(--ac-line); border-radius: 24px; background: var(--ac-bg); color: var(--ac-ink); padding: 20px; margin: auto; }
+.ac-editor-dialog::backdrop { background: rgba(0,0,0,.55); }
+.ac-editor-dialog__head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }
+@media (max-width: 1000px) {
+  .ac-editor .ac-setup__preview { display:none; }
+  .ac-editor { padding-bottom: 120px; }
+  .ac-editor-mobilebar { display:block; position:fixed; bottom:0; left:0; right:0; z-index:20; background:var(--ac-bg); border-top:1px solid var(--ac-line); padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
+}
+
+/* Keep keyboard focus indicators inside the tab bounds. */
+.ac-editor-tabs button:focus-visible {
+  outline: 2px solid #7437ff;
+  outline-offset: -4px;
+}
+
+
+.ac-checkout-pending {
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid #e1d7fa;
+  background: #f5f0ff;
+  border-radius: 14px;
+}
+
+.ac-checkout-pending strong {
+  font-size: 14px;
+}
+
+.ac-checkout-pending .ac-small {
+  margin: 8px 0 14px;
+}
+
+.ac-delete .ac-error,
+.ac-delete [role="alert"] {
+  display: block;
+  margin-top: 10px;
+  line-height: 1.5;
+}
+
+
+.ac-delete-error {
+  display: block;
+  margin-top: 12px;
+  line-height: 1.6;
+  font-size: 13px;
+  color: #b42318;
+}
+
+
+/* Event title and URL spacing */
+.ac-page__head--event .ac-event__host {
+  margin-top: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+</style>

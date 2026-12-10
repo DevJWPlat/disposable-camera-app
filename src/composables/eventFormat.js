@@ -45,6 +45,9 @@ export function longDate(iso) {
 export function imageUrl(src) {
   if (!src) return ''
   if (/^(https?:)?\/\//.test(src) || src.startsWith('/') || src.startsWith('data:')) return src
+  const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+    && new URLSearchParams(window.location.search).get('odcLocalPreview')
+  if (localPreview) return `/__dev/account-preview/${encodeURIComponent(localPreview)}/image/${encodeURIComponent(src)}`
   return `/api/event/image/${encodeURIComponent(src)}`
 }
 

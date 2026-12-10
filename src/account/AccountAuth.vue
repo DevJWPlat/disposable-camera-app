@@ -34,11 +34,15 @@ onMounted(async () => {
 <template>
   <div class="ac">
     <AccountHeader />
-    <main class="ac-wrap ac-center">
+    <main class="ac-wrap ac-center ac-auth-feedback">
       <section class="ac-card ac-card--narrow">
         <template v-if="!error">
+          <div class="ac-auth-spinner" aria-hidden="true"></div>
           <p class="ac-kicker">ONE MOMENT</p>
           <h1 class="ac-h1">Signing you in…</h1>
+          <p class="ac-lead" role="status">
+            Securely connecting to your account.
+          </p>
         </template>
         <template v-else>
           <p class="ac-kicker">SIGN IN</p>

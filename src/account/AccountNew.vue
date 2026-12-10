@@ -6,7 +6,7 @@ import { THEME_CHOICES } from '@/builder/themeFields.js'
 import BdDateField from '@/builder/BdDateField.vue'
 import AccountHeader from './AccountHeader.vue'
 import GuestPicker from './GuestPicker.vue'
-import { loadPricing } from './useAccount.js'
+import { loadPricing, money, quoteFor } from './useAccount.js'
 import { slugify, addDays, localInputToIso, todayLocal } from './photos.js'
 import '@/builder/builder.css'
 import './account.css'
@@ -52,6 +52,8 @@ function onSlugInput(e) {
   form.slug = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '')
 }
 
+const selectedTheme = computed(() => THEME_CHOICES.find((t) => t.key === form.theme))
+const selectedQuote = computed(() => quoteFor(form.tierGuests))
 const pastDate = computed(() => form.eventDate && form.eventDate < todayLocal())
 const ready = computed(() => form.theme && form.title.trim() && form.eventDate && !pastDate.value && form.slug && slugState.available === true && form.tierGuests)
 
@@ -93,7 +95,7 @@ onMounted(() => loadPricing().catch(() => {}))
   <div class="ac">
     <AccountHeader />
 
-    <main class="ac-wrap ac-page ac-page--form">
+    <main class="ac-wrap ac-page ac-page--form ac-create">
       <RouterLink class="ac-back" to="/"><span aria-hidden="true">←</span> Your events</RouterLink>
       <p class="ac-kicker">NEW EVENT</p>
       <h1 class="ac-h1">Create your event</h1>
@@ -103,8 +105,8 @@ onMounted(() => loadPricing().catch(() => {}))
         <section class="ac-card ac-step">
           <p class="ac-step__num">1</p>
           <h2 class="ac-h3">Choose a design</h2>
-          <p class="ac-small ac-small--tight">You can change it later, and add your own photos and wording.</p>
-          <div class="ac-themes">
+          <p class="ac-small ac-small--tight">Choose a starting point. You can personalise the photos and wording before going live.</p>
+          <div class="ac-themes ac-create__themes">
             <button
               v-for="t in THEME_CHOICES"
               :key="t.key"
@@ -114,11 +116,26 @@ onMounted(() => loadPricing().catch(() => {}))
               :aria-pressed="form.theme === t.key"
               @click="form.theme = t.key"
             >
-              <span class="ac-theme__swatch" :style="{ background: t.swatch[0] }"><i :style="{ background: t.swatch[1] }"></i></span>
-              <strong>{{ t.label }}</strong>
-              <small>{{ t.bestFor }}</small>
+              <span class="ac-create__art" :class="`ac-create__art--${t.key}`" aria-hidden="true">
+                <span class="ac-create__phone">
+                  <span class="ac-create__preview-title">{{ t.key === 'classic-editorial' ? 'Emma & Josh' : t.key === 'soft-film' ? 'Summer Party' : 'THE PARTY' }}</span>
+                  <span class="ac-create__preview-date">18 · 12 · 26</span>
+                  <span class="ac-create__picture"><i></i><i></i></span>
+                  <span class="ac-create__preview-copy">{{ t.key === 'classic-editorial' ? 'WELCOME' : t.key === 'soft-film' ? 'TAKE THE MOMENT' : 'THE NIGHT IS YOURS' }}</span>
+                  <span class="ac-create__preview-cta">LET’S TAKE PHOTOS</span>
+                </span>
+              </span>
+              <span class="ac-create__theme-info">
+                <strong>{{ t.label }}</strong>
+                <small>{{ t.bestFor }}</small>
+                <span class="ac-create__selection">{{ form.theme === t.key ? '✓ Selected' : 'Select design' }}</span>
+              </span>
             </button>
           </div>
+          <a class="ac-create__bespoke" href="https://onlinedisposablecamera.co.uk/#contact">
+            <span><strong>Want something unique?</strong><small>Enquire about a bespoke camera design.</small></span>
+            <span aria-hidden="true">↗</span>
+          </a>
         </section>
 
         <section class="ac-card ac-step">
@@ -156,12 +173,22 @@ onMounted(() => loadPricing().catch(() => {}))
           <GuestPicker v-model="form.tierGuests" />
         </section>
 
-        <div class="ac-submit">
+        <div class="ac-card ac-submit ac-create__summary">
+          <div class="ac-create__summary-head">
+            <div>
+              <h2 class="ac-h3">Your event summary</h2>
+              <p class="ac-small ac-small--tight">{{ selectedTheme?.label || 'Choose a design' }} · Up to {{ form.tierGuests }} guests</p>
+            </div>
+            <div v-if="selectedQuote" class="ac-create__price">
+              <strong>{{ selectedQuote.includedInPass ? 'Included' : money(selectedQuote.payPence) }}</strong>
+              <small>{{ selectedQuote.includedInPass ? 'With your yearly pass' : 'Due when you go live' }}</small>
+            </div>
+          </div>
           <p v-if="error" class="ac-error" role="alert">{{ error }}</p>
           <button class="ac-btn ac-btn--primary ac-btn--wide" type="submit" :disabled="busy || !ready">
             {{ busy ? 'Creating…' : 'Create and try it out' }} <span v-if="!busy" aria-hidden="true">→</span>
           </button>
-          <p class="ac-small ac-small--tight">You won’t pay anything yet.</p>
+          <p class="ac-small ac-small--tight">Try your camera for free. You won’t pay anything yet.</p>
         </div>
       </form>
     </main>

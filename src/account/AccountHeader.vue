@@ -1,13 +1,38 @@
 <script setup>
-import { useRouter } from 'vue-router'
+import { ref } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import logo from './logo-long.png'
 import { account, signOut } from './useAccount.js'
 
 const router = useRouter()
+const route = useRoute()
+
+const logoutDialog = ref(null)
+const leaving = ref(false)
+const logoutError = ref('')
+
+function askToLeave() {
+  logoutError.value = ''
+  logoutDialog.value?.showModal()
+}
+
+function cancelLogout() {
+  if (!leaving.value) logoutDialog.value?.close()
+}
 
 async function leave() {
-  await signOut()
-  router.replace({ name: 'account-sign-in' })
+  if (leaving.value) return
+  leaving.value = true
+  logoutError.value = ''
+  try {
+    await signOut()
+    logoutDialog.value?.close()
+    await router.replace({ name: 'account-sign-in' })
+  } catch {
+    logoutError.value = 'Could not sign out. Please try again.'
+  } finally {
+    leaving.value = false
+  }
 }
 </script>
 
@@ -17,10 +42,60 @@ async function leave() {
       <a class="ac-header__brand" href="https://onlinedisposablecamera.co.uk/" aria-label="Online Disposable Camera home">
         <img :src="logo" alt="Online Disposable Camera" />
       </a>
+      <nav v-if="account" class="ac-header__nav" aria-label="Account navigation">
+        <RouterLink to="/" :class="{ 'is-active': route.name !== 'account-new' }">My events</RouterLink>
+        <RouterLink to="/events/new" :class="{ 'is-active': route.name === 'account-new' }">Create event</RouterLink>
+      </nav>
       <div v-if="account" class="ac-header__who">
         <span class="ac-header__email">{{ account.email }}</span>
-        <button class="ac-btn ac-btn--ghost ac-btn--small" type="button" @click="leave">Sign out</button>
+        <button class="ac-btn ac-btn--ghost ac-btn--small" type="button" @click="askToLeave">Sign out</button>
       </div>
     </div>
+    <dialog
+      ref="logoutDialog"
+      class="ac-logout-dialog"
+      aria-labelledby="ac-logout-title"
+      @cancel.prevent="cancelLogout"
+    >
+      <button
+        class="ac-logout-close"
+        type="button"
+        aria-label="Close confirmation"
+        :disabled="leaving"
+        @click="cancelLogout"
+      >×</button>
+
+      <div class="ac-auth-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.7" stroke-linecap="round"
+          stroke-linejoin="round">
+          <path d="M10 17l5-5-5-5M15 12H3"/>
+          <path d="M13 3h6a2 2 0 012 2v14a2 2 0 01-2 2h-6"/>
+        </svg>
+      </div>
+
+      <h2 id="ac-logout-title" class="ac-h2">
+        Are you sure you want to sign out?
+      </h2>
+      <p class="ac-small">
+        Your saved events will be here when you return.
+        You can sign back in at any time.
+      </p>
+
+      <p v-if="logoutError" class="ac-error" role="alert">
+        {{ logoutError }}
+      </p>
+
+      <div class="ac-logout-actions">
+        <button class="ac-btn ac-btn--ghost" type="button"
+          autofocus :disabled="leaving" @click="cancelLogout">
+          Cancel
+        </button>
+        <button class="ac-btn ac-btn--primary" type="button"
+          :disabled="leaving" @click="leave">
+          {{ leaving ? 'Signing out…' : 'Sign out' }}
+        </button>
+      </div>
+    </dialog>
   </header>
 </template>

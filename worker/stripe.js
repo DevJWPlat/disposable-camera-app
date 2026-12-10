@@ -77,14 +77,166 @@ function taxParams(env) {
 const priceTax = (env) => (taxOn(env) ? { tax_behavior: 'inclusive' } : {})
 const productTax = (env) => (taxOn(env) ? { tax_code: TAX_CODE } : {})
 
-const appOrigin = (env) => `https://app.${env.APP_DOMAIN}`
+const appOrigin = (env) =>
+  env.ALLOW_DEV_ACCOUNT === 'true' &&
+  env.CHECKOUT_RETURN_ORIGIN === 'http://127.0.0.1:8790'
+    ? env.CHECKOUT_RETURN_ORIGIN
+    : `https://app.${env.APP_DOMAIN}`
+
+async function protectedCheckout(env, scope, accountId, eventId, params) {
+  const attemptId = crypto.randomUUID()
+
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO checkout_sessions
+       (scope, attempt_id, account_id, event_id, params_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    scope, attemptId, accountId, eventId,
+    JSON.stringify(params), new Date().toISOString(),
+  ).run()
+
+  const row = await env.DB.prepare(
+    `SELECT * FROM checkout_sessions WHERE scope = ? LIMIT 1`,
+  ).bind(scope).first()
+
+  if (!row || row.account_id !== accountId) {
+    throw new Error('Checkout is currently unavailable. Please contact us.')
+  }
+
+  if (row.stripe_session_id) {
+    const existing = await stripe(
+      env, 'GET', `/checkout/sessions/${row.stripe_session_id}`,
+    )
+
+    if (existing.status === 'open' && existing.url) {
+      const previous = JSON.parse(row.params_json)
+
+      const samePackage =
+        previous.mode === params.mode &&
+        previous.metadata?.tier_guests === params.metadata?.tier_guests &&
+        previous.line_items?.[0]?.price_data?.unit_amount ===
+          params.line_items?.[0]?.price_data?.unit_amount
+
+      if (samePackage) {
+        return existing
+      }
+
+      // The package has changed. Expire the old checkout
+      // before allowing a replacement to be created.
+      const expired = await stripe(
+        env,
+        'POST',
+        `/checkout/sessions/${row.stripe_session_id}/expire`,
+        {},
+        `expire-${row.attempt_id}`,
+      )
+
+      if (expired.status !== 'expired') {
+        throw new Error(
+          'Your previous checkout could not be closed. Please try again.'
+        )
+      }
+
+      await env.DB.prepare(
+        `DELETE FROM checkout_sessions
+         WHERE scope = ? AND attempt_id = ?`,
+      ).bind(scope, row.attempt_id).run()
+
+      return protectedCheckout(
+        env, scope, accountId, eventId, params
+      )
+    }
+
+    if (existing.status === 'expired') {
+      await env.DB.prepare(
+        `DELETE FROM checkout_sessions
+         WHERE scope = ? AND attempt_id = ?`,
+      ).bind(scope, row.attempt_id).run()
+
+      return protectedCheckout(env, scope, accountId, eventId, params)
+    }
+
+    throw new Error(
+      'A checkout has already been completed or is processing. Please do not pay again.',
+    )
+  }
+
+  // Do not reuse an unresolved idempotency key indefinitely.
+  if (Date.now() - Date.parse(row.created_at) > 23 * 3600000) {
+    throw new Error(
+      'An earlier checkout needs checking. Please contact us before paying again.',
+    )
+  }
+
+  const session = await stripe(
+    env,
+    'POST',
+    '/checkout/sessions',
+    JSON.parse(row.params_json),
+    `checkout-${row.attempt_id}`,
+  )
+
+  await env.DB.prepare(
+    `UPDATE checkout_sessions SET stripe_session_id = ?
+     WHERE scope = ? AND attempt_id = ?`,
+  ).bind(session.id, scope, row.attempt_id).run()
+
+  if (session.status !== 'open' || !session.url) {
+    throw new Error('Your checkout is no longer open. Please try again.')
+  }
+
+  return session
+}
+
+export async function cancelEventCheckout(env, account, event) {
+  const scope = `event:${event.id}`
+
+  const row = await env.DB.prepare(
+    `SELECT * FROM checkout_sessions
+     WHERE scope = ? AND account_id = ? LIMIT 1`,
+  ).bind(scope, account.id).first()
+
+  if (!row) return
+
+  if (!row.stripe_session_id) {
+    throw new Error(
+      'Checkout is still being prepared. Please try again shortly.'
+    )
+  }
+
+  let session = await stripe(
+    env, 'GET',
+    `/checkout/sessions/${row.stripe_session_id}`,
+  )
+
+  if (session.status === 'open') {
+    session = await stripe(
+      env, 'POST',
+      `/checkout/sessions/${row.stripe_session_id}/expire`,
+      {},
+      `cancel-${row.attempt_id}`,
+    )
+  }
+
+  if (session.status !== 'expired') {
+    throw new Error(
+      'This checkout has completed or is processing. It cannot be cancelled.'
+    )
+  }
+
+  await env.DB.prepare(
+    `DELETE FROM checkout_sessions
+     WHERE scope = ? AND attempt_id = ?`,
+  ).bind(scope, row.attempt_id).run()
+}
 
 export async function eventCheckout(env, account, event, quote) {
   const customer = await stripeCustomer(env, account)
   const label = quote.payPence < quote.fullPence
     ? `Up to ${quote.guests} guests (difference with your yearly pass)`
     : `Up to ${quote.guests} guests`
-  const session = await stripe(env, 'POST', '/checkout/sessions', {
+  const session = await protectedCheckout(
+    env, `event:${event.id}`, account.id, event.id, {
     mode: 'payment',
     customer,
     client_reference_id: account.id,
@@ -110,7 +262,8 @@ export async function passCheckout(env, account, returnPath = '/') {
   const customer = await stripeCustomer(env, account)
   const back = returnPath.startsWith('/') && !returnPath.startsWith('//') ? returnPath : '/'
   const join = back.includes('?') ? '&' : '?'
-  const session = await stripe(env, 'POST', '/checkout/sessions', {
+  const session = await protectedCheckout(
+    env, `pass:${account.id}`, account.id, null, {
     mode: 'subscription',
     customer,
     client_reference_id: account.id,
@@ -188,7 +341,7 @@ async function updatePass(env, subscription) {
   const end = periodEnd(subscription)
   if (live && end) {
     await env.DB.prepare(`UPDATE accounts SET pass_until = ?, pass_renews = ?, stripe_subscription_id = ? WHERE id = ?`)
-      .bind(end, subscription.cancel_at_period_end ? 0 : 1, subscription.id, account.id).run()
+      .bind(end, (subscription.cancel_at_period_end || subscription.cancel_at) ? 0 : 1, subscription.id, account.id).run()
   } else if (['canceled', 'unpaid', 'incomplete_expired'].includes(subscription.status)) {
     // Ended (at the end of the year, or cancelled straight away): stop now.
     const now = new Date().toISOString()
@@ -248,12 +401,56 @@ async function eventPaid(env, session) {
     `${account?.email || 'A customer'} paid ${money(session.amount_total || 0)} for ${event.title}, up to ${tier?.guests || '?'} guests.\nhttps://${host}\n${wentLive ? 'It is now live.' : 'It was already live, so nothing changed.'}`)
 }
 
+async function cancelPreviousEventCheckouts(env, accountId) {
+  const { results = [] } = await env.DB.prepare(
+    `SELECT e.id
+     FROM checkout_sessions c
+     JOIN events e ON e.id = c.event_id
+     WHERE c.account_id = ?
+       AND e.status = 'draft'`
+  ).bind(accountId).all()
+
+  for (const event of results) {
+    try {
+      await cancelEventCheckout(
+        env,
+        { id: accountId },
+        event
+      )
+    } catch (err) {
+      // Preserve completed, processing or unresolved payments.
+      console.log(
+        `[stripe] Checkout ${event.id} retained: ${err.message}`
+      )
+    }
+  }
+}
+
 async function passStarted(env, session) {
   if (session.customer && session.metadata?.account_id) {
     await env.DB.prepare(`UPDATE accounts SET stripe_customer_id = COALESCE(stripe_customer_id, ?) WHERE id = ?`)
       .bind(session.customer, session.metadata.account_id).run()
   }
-  if (session.subscription) await updatePass(env, await stripe(env, 'GET', `/subscriptions/${session.subscription}`))
+  if (session.subscription) {
+    await updatePass(
+      env,
+      await stripe(env, 'GET', `/subscriptions/${session.subscription}`)
+    )
+  }
+
+  const passAccount = await env.DB.prepare(
+    `SELECT pass_until FROM accounts WHERE id = ?`
+  ).bind(session.metadata?.account_id).first()
+
+  if (
+    passAccount?.pass_until &&
+    passAccount.pass_until > new Date().toISOString()
+  ) {
+    await cancelPreviousEventCheckouts(
+      env,
+      session.metadata.account_id
+    )
+  }
   if (!(await recordPayment(env, session.id, { kind: 'pass', accountId: session.metadata?.account_id, amount: session.amount_total }))) return
   const account = await env.DB.prepare(`SELECT email FROM accounts WHERE id = ? LIMIT 1`).bind(session.metadata?.account_id).first()
   await sendEmail(env, env.NOTIFY_EMAIL, `New yearly pass (${money(session.amount_total || 0)})`, `${account?.email || 'A customer'} bought the yearly pass.`)

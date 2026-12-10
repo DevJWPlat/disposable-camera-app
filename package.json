@@ -18,7 +18,8 @@
     "admin:invite": "node scripts/create-admin-invite.mjs",
     "dev:sophie": "VITE_EVENT=sophies-last-rodeo vite --host",
     "dev:caz": "VITE_EVENT=caz-and-dan vite --host",
-    "db:local:setup": "wrangler d1 migrations apply odc-events-db --local && wrangler d1 execute odc-events-db --local --file=scripts/dev-seed.sql"
+    "db:local:setup": "wrangler d1 migrations apply odc-events-db --local && wrangler d1 execute odc-events-db --local --file=scripts/dev-seed.sql",
+    "dev:app": "vite build && wrangler dev --config wrangler.local.jsonc --local --ip 127.0.0.1 --port 8790"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.2",

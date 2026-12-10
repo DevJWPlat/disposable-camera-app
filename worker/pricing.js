@@ -42,13 +42,20 @@ export async function makeLive(env, eventId, via, tierGuests = null) {
   const now = new Date().toISOString()
   const event = await env.DB.prepare(`SELECT status FROM events WHERE id = ? LIMIT 1`).bind(eventId).first()
   if (!event || event.status !== 'draft') return false
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM sessions WHERE event_id = ?`).bind(eventId),
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM sessions
+       WHERE event_id = ?
+         AND EXISTS (
+           SELECT 1 FROM events
+           WHERE id = ? AND status = 'draft'
+         )`,
+    ).bind(eventId, eventId),
     env.DB.prepare(
       `UPDATE events SET status = 'live', paid_at = COALESCE(paid_at, ?), paid_via = ?,
          tier_guests = COALESCE(?, tier_guests), updated_at = ?
        WHERE id = ? AND status = 'draft'`,
     ).bind(now, via, tierGuests, now, eventId),
   ])
-  return true
+  return Boolean(results[1]?.meta?.changes)
 }

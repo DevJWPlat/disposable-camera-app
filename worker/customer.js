@@ -7,7 +7,7 @@
 
 import { isReservedSlug } from './builder.js'
 import { TIERS, PASS, PREVIEW_SHOTS, tierFor, hasPass, quote, makeLive } from './pricing.js'
-import { paymentsOn, eventCheckout, passCheckout, billingPortal } from './stripe.js'
+import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
 const MAX_DRAFTS = 20
@@ -100,6 +100,12 @@ async function eventView(env, e, account) {
     paidVia: e.paid_via || null,
   }
   if (status === 'draft') {
+    view.checkoutPending = Boolean(
+      await env.DB.prepare(
+        `SELECT 1 FROM checkout_sessions
+         WHERE event_id = ? LIMIT 1`
+      ).bind(e.id).first()
+    )
     view.previewShots = PREVIEW_SHOTS
     view.quote = quote(view.tierGuests, hasPass(account))
   }
@@ -289,7 +295,13 @@ export async function handleCustomer(request, env, url, account, path) {
   // Lets the owner try the test camera again from a full roll.
   if (action === '/reset-preview' && method === 'POST') {
     if (!isDraft) return fail('Test photos are only for events that aren’t live yet.')
-    await env.DB.prepare(`DELETE FROM sessions WHERE event_id = ?`).bind(event.id).run()
+    await env.DB.prepare(
+      `DELETE FROM sessions WHERE event_id = ?
+       AND EXISTS (
+         SELECT 1 FROM events
+         WHERE id = ? AND status = 'draft'
+       )`,
+    ).bind(event.id, event.id).run()
     return json({ ok: true })
   }
 
@@ -299,8 +311,56 @@ export async function handleCustomer(request, env, url, account, path) {
     const q = quote(event.tier_guests, hasPass(account))
     if (!q) return fail('Choose how many guests you’re expecting first.')
     if (!q.includedInPass) return fail('This event needs paying for first.', 402, { needsPayment: true, payPence: q.payPence })
+    const pendingCheckout = await env.DB.prepare(
+      `SELECT attempt_id FROM checkout_sessions
+       WHERE event_id = ? LIMIT 1`
+    ).bind(event.id).first()
+
+    if (pendingCheckout) {
+      try {
+        await cancelEventCheckout(env, account, event)
+      } catch (err) {
+        return fail(
+          'We could not safely close your previous checkout. ' +
+          'Please do not pay again. ' + err.message,
+          409
+        )
+      }
+    }
+
+    const remainingCheckout = await env.DB.prepare(
+      `SELECT attempt_id FROM checkout_sessions
+       WHERE event_id = ? LIMIT 1`
+    ).bind(event.id).first()
+
+    if (remainingCheckout) {
+      return fail(
+        'Your previous checkout is still being processed.',
+        409
+      )
+    }
+
     await makeLive(env, event.id, 'pass')
     return json({ ok: true, event: await eventView(env, await findMemberEvent(env, event.slug, account.id), account) })
+  }
+
+  if (action === '/cancel-checkout' && method === 'POST') {
+    if (!isOwner) return fail('Only the event owner can cancel checkout.', 403)
+    if (!isDraft) return fail('This event is already live.')
+
+    try {
+      await cancelEventCheckout(env, account, event)
+      return json({
+        ok: true,
+        event: await eventView(
+          env,
+          await findMemberEvent(env, event.slug, account.id),
+          account
+        )
+      })
+    } catch (err) {
+      return fail(err.message, 409)
+    }
   }
 
   if (action === '/checkout' && method === 'POST') {
@@ -320,6 +380,18 @@ export async function handleCustomer(request, env, url, account, path) {
   if (!action && method === 'DELETE') {
     if (!isOwner) return fail('Only the event’s owner can delete it.', 403)
     if (!isDraft) return fail('Live events can’t be deleted here. Get in touch if you need this one removed.')
+
+    const pendingCheckout = await env.DB.prepare(
+      `SELECT attempt_id FROM checkout_sessions
+       WHERE event_id = ? LIMIT 1`
+    ).bind(event.id).first()
+
+    if (pendingCheckout) {
+      return fail(
+        'This event has an outstanding checkout. Cancel the checkout before deleting your event.',
+        409
+      )
+    }
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM photos WHERE event_id = ?`).bind(event.id),
       env.DB.prepare(`DELETE FROM sessions WHERE event_id = ?`).bind(event.id),

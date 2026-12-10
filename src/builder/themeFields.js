@@ -17,6 +17,7 @@ export const THEME_FIELDS = {
   'classic-editorial': [
     { type: 'photo', path: 'heroPhoto', label: 'Square photo under the names', hint: 'Keep faces away from the bottom edge: torn paper covers it.' },
     { type: 'text', path: 'copy.welcome', label: 'Big welcome word' },
+    { type: 'text', path: 'copy.subtitle', label: 'Welcome subtitle' },
     { type: 'textarea', path: 'copy.intro', label: 'Line under the welcome' },
   ],
   'soft-film': [
@@ -25,6 +26,7 @@ export const THEME_FIELDS = {
     { type: 'photo', path: 'photos.1.src', label: 'Second print (right)' },
     { type: 'text', path: 'photos.1.caption', label: 'Caption on the second print' },
     { type: 'text', path: 'copy.heading', label: 'Heading above the button' },
+    { type: 'textarea', path: 'copy.intro', label: 'Message under the heading' },
   ],
   'after-dark': [
     { type: 'photo', path: 'heroPhoto', label: 'Full-screen photo', hint: 'A flash photo of the group works best.' },
