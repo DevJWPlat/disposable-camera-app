@@ -274,8 +274,27 @@ export async function handleCustomer(request, env, url, account, path) {
     }
     const columns = Object.keys(values)
     if (columns.length) {
-      await env.DB.prepare(`UPDATE events SET ${columns.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
-        .bind(...columns.map((c) => values[c]), new Date().toISOString(), event.id).run()
+      const draftOnly = columns.includes('tier_guests') ||
+        columns.includes('storage_until')
+
+      const result = await env.DB.prepare(
+        `UPDATE events
+         SET ${columns.map((c) => `${c} = ?`).join(', ')},
+             updated_at = ?
+         WHERE id = ?
+         ${draftOnly ? "AND status = 'draft'" : ""}`
+      ).bind(
+        ...columns.map((c) => values[c]),
+        new Date().toISOString(),
+        event.id
+      ).run()
+
+      if (!result.meta?.changes) {
+        return fail(
+          'Your event has changed. Refresh the page before editing again.',
+          409
+        )
+      }
     }
     return json({ ok: true, event: await eventView(env, await findMemberEvent(env, event.slug, account.id), account) })
   }
@@ -340,7 +359,23 @@ export async function handleCustomer(request, env, url, account, path) {
       )
     }
 
-    await makeLive(env, event.id, 'pass')
+    try {
+      const activated = await makeLive(
+        env, event.id, 'pass'
+      )
+
+      if (!activated) {
+        return fail(
+          'Your event has changed. Please refresh the page.',
+          409
+        )
+      }
+    } catch {
+      return fail(
+        'Your event could not safely be activated. Please refresh and try again.',
+        409
+      )
+    }
     return json({ ok: true, event: await eventView(env, await findMemberEvent(env, event.slug, account.id), account) })
   }
 
@@ -392,18 +427,48 @@ export async function handleCustomer(request, env, url, account, path) {
         409
       )
     }
-    await env.DB.batch([
-      env.DB.prepare(`DELETE FROM photos WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM sessions WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM admin_sessions WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM admin_invites WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM admin_users WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM gallery_shares WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM export_jobs WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM event_members WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM event_domains WHERE event_id = ?`).bind(event.id),
-      env.DB.prepare(`DELETE FROM events WHERE id = ?`).bind(event.id),
+    const deletable = `EXISTS (
+      SELECT 1 FROM events
+      WHERE id = ?
+        AND status = 'draft'
+        AND NOT EXISTS (
+          SELECT 1 FROM checkout_sessions
+          WHERE event_id = events.id
+        )
+    )`
+
+    const tables = [
+      'photos',
+      'sessions',
+      'admin_sessions',
+      'admin_invites',
+      'admin_users',
+      'gallery_shares',
+      'export_jobs',
+      'event_members',
+      'event_domains',
+    ]
+
+    const results = await env.DB.batch([
+      ...tables.map(table =>
+        env.DB.prepare(
+          `DELETE FROM ${table}
+           WHERE event_id = ? AND ${deletable}`
+        ).bind(event.id, event.id)
+      ),
+      env.DB.prepare(
+        `DELETE FROM events
+         WHERE id = ? AND ${deletable}`
+      ).bind(event.id, event.id),
     ])
+
+    if (!results[results.length - 1]?.meta?.changes) {
+      return fail(
+        'This event can no longer be safely deleted.',
+        409
+      )
+    }
+
     await deleteR2Prefix(env.PHOTOS, `events/${event.id}/`)
     return json({ ok: true })
   }

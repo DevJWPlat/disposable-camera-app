@@ -13,7 +13,24 @@ import { PASS, makeLive, tierFor } from './pricing.js'
 const API = 'https://api.stripe.com/v1'
 const SIGNATURE_TOLERANCE_SECONDS = 300
 
-export const paymentsOn = (env) => Boolean(env.STRIPE_SECRET_KEY)
+function stripeMode(env) {
+  if (env.STRIPE_MODE === 'live') return 'live'
+  if (env.STRIPE_MODE === 'test') return 'test'
+  return null
+}
+
+export const paymentsOn = (env) => {
+  const mode = stripeMode(env)
+  const key = env.STRIPE_SECRET_KEY || ''
+
+  return Boolean(
+    mode &&
+    (
+      key.startsWith(`sk_${mode}_`) ||
+      key.startsWith(`rk_${mode}_`)
+    )
+  )
+}
 
 // Stripe wants form encoding with nested keys: line_items[0][price_data][currency]=gbp
 export function formEncode(params, prefix = '', out = new URLSearchParams()) {
@@ -27,6 +44,10 @@ export function formEncode(params, prefix = '', out = new URLSearchParams()) {
 }
 
 async function stripe(env, method, path, params, idempotencyKey = '') {
+  if (!paymentsOn(env)) {
+    throw new Error('Payments are not configured for this environment.')
+  }
+
   const response = await fetch(`${API}${path}`, {
     method,
     headers: {
@@ -89,10 +110,49 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
   await env.DB.prepare(
     `INSERT OR IGNORE INTO checkout_sessions
        (scope, attempt_id, account_id, event_id, params_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, ?
+     WHERE EXISTS (
+       SELECT 1 FROM accounts a
+       WHERE a.id = ?
+       AND CASE
+         WHEN ? IS NULL THEN
+           a.pass_until IS NULL OR
+           a.pass_until <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         ELSE
+           EXISTS (
+             SELECT 1 FROM events e
+             JOIN event_members m ON m.event_id = e.id
+             WHERE e.id = ?
+               AND e.status = 'draft'
+               AND e.is_active = 1
+               AND e.purged_at IS NULL
+               AND m.account_id = a.id
+               AND m.role = 'owner'
+               AND e.tier_guests = ?
+               AND ? = MAX(0,
+                 CASE e.tier_guests
+                   WHEN 25 THEN 1499
+                   WHEN 50 THEN 2499
+                   WHEN 100 THEN 3999
+                   WHEN 175 THEN 5499
+                   WHEN 250 THEN 6999
+                 END -
+                 CASE
+                   WHEN a.pass_until >
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   THEN 3999
+                   ELSE 0
+                 END
+               )
+           )
+       END
+     )`,
   ).bind(
     scope, attemptId, accountId, eventId,
     JSON.stringify(params), new Date().toISOString(),
+    accountId, eventId, eventId,
+    Number(params.metadata?.tier_guests || 0),
+    Number(params.line_items?.[0]?.price_data?.unit_amount || 0),
   ).run()
 
   const row = await env.DB.prepare(
@@ -154,6 +214,40 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
       ).bind(scope, row.attempt_id).run()
 
       return protectedCheckout(env, scope, accountId, eventId, params)
+    }
+
+    if (
+      scope.startsWith('pass:') &&
+      existing.status === 'complete' &&
+      existing.subscription
+    ) {
+      const subscription = await stripe(
+        env, 'GET', `/subscriptions/${existing.subscription}`
+      )
+
+      const current = await env.DB.prepare(
+        `SELECT pass_until FROM accounts WHERE id = ?`
+      ).bind(accountId).first()
+
+      const activePass = Boolean(
+        current?.pass_until &&
+        current.pass_until > new Date().toISOString()
+      )
+
+      if (
+        current &&
+        !activePass &&
+        ['canceled', 'incomplete_expired'].includes(subscription.status)
+      ) {
+        await env.DB.prepare(
+          `DELETE FROM checkout_sessions
+           WHERE scope = ? AND attempt_id = ?`
+        ).bind(scope, row.attempt_id).run()
+
+        return protectedCheckout(
+          env, scope, accountId, eventId, params
+        )
+      }
     }
 
     throw new Error(
@@ -335,18 +429,32 @@ function periodEnd(subscription) {
 }
 
 async function updatePass(env, subscription) {
-  const account = await env.DB.prepare(`SELECT id, pass_until FROM accounts WHERE stripe_customer_id = ? LIMIT 1`).bind(subscription.customer).first()
+  if (subscription.metadata?.kind !== 'pass') return
+
+  const account = await env.DB.prepare(
+    `SELECT id, pass_until FROM accounts
+     WHERE stripe_customer_id = ?
+       AND stripe_subscription_id = ?
+       AND id = ?
+     LIMIT 1`
+  ).bind(
+    subscription.customer,
+    subscription.id,
+    subscription.metadata?.account_id || ''
+  ).first()
+
   if (!account) return
   const live = ['active', 'trialing', 'past_due'].includes(subscription.status)
   const end = periodEnd(subscription)
   if (live && end) {
-    await env.DB.prepare(`UPDATE accounts SET pass_until = ?, pass_renews = ?, stripe_subscription_id = ? WHERE id = ?`)
-      .bind(end, (subscription.cancel_at_period_end || subscription.cancel_at) ? 0 : 1, subscription.id, account.id).run()
+    await env.DB.prepare(`UPDATE accounts SET pass_until = ?, pass_renews = ?
+       WHERE id = ? AND stripe_subscription_id = ?`)
+      .bind(end, (subscription.cancel_at_period_end || subscription.cancel_at) ? 0 : 1, account.id, subscription.id).run()
   } else if (['canceled', 'unpaid', 'incomplete_expired'].includes(subscription.status)) {
     // Ended (at the end of the year, or cancelled straight away): stop now.
     const now = new Date().toISOString()
-    await env.DB.prepare(`UPDATE accounts SET pass_until = CASE WHEN pass_until > ? THEN ? ELSE pass_until END, pass_renews = 0 WHERE id = ?`)
-      .bind(now, now, account.id).run()
+    await env.DB.prepare(`UPDATE accounts SET pass_until = CASE WHEN pass_until > ? THEN ? ELSE pass_until END, pass_renews = 0 WHERE id = ? AND stripe_subscription_id = ?`)
+      .bind(now, now, account.id, subscription.id).run()
   }
 }
 
@@ -370,7 +478,27 @@ async function eventHost(env, eventId, slug) {
 async function eventPaid(env, session) {
   const eventId = Number(session.metadata?.event_id)
   const tier = tierFor(session.metadata?.tier_guests)
-  if (!eventId || session.payment_status !== 'paid') return
+  if (!eventId || !tier || session.payment_status !== 'paid') return
+
+  const owner = await env.DB.prepare(
+    `SELECT 1
+     FROM events e
+     JOIN event_members m ON m.event_id = e.id
+     JOIN accounts a ON a.id = m.account_id
+     WHERE e.id = ?
+       AND m.role = 'owner'
+       AND m.account_id = ?
+       AND a.stripe_customer_id = ?
+     LIMIT 1`
+  ).bind(
+    eventId,
+    session.metadata.account_id,
+    session.customer
+  ).first()
+
+  if (!owner) {
+    throw new Error('Payment does not match the event owner.')
+  }
   // Going live is safe to repeat; the payment record makes sure the emails
   // only go once, even if Stripe sends this notification again.
   const wentLive = await makeLive(env, eventId, 'card', tier?.guests || null)
@@ -427,16 +555,81 @@ async function cancelPreviousEventCheckouts(env, accountId) {
 }
 
 async function passStarted(env, session) {
+  if (session.payment_status !== 'paid') return
+
+  const owner = await env.DB.prepare(
+    `SELECT id FROM accounts
+     WHERE id = ? AND stripe_customer_id = ?
+     LIMIT 1`
+  ).bind(
+    session.metadata?.account_id || '',
+    session.customer || ''
+  ).first()
+
+  if (!owner) {
+    throw new Error('Subscription does not match the account.')
+  }
+
   if (session.customer && session.metadata?.account_id) {
     await env.DB.prepare(`UPDATE accounts SET stripe_customer_id = COALESCE(stripe_customer_id, ?) WHERE id = ?`)
       .bind(session.customer, session.metadata.account_id).run()
   }
-  if (session.subscription) {
-    await updatePass(
-      env,
-      await stripe(env, 'GET', `/subscriptions/${session.subscription}`)
-    )
+  if (!session.subscription) {
+    throw new Error('Paid pass has no subscription.')
   }
+
+  const recorded = await env.DB.prepare(
+    `SELECT 1 FROM payments WHERE stripe_id = ? LIMIT 1`
+  ).bind(session.id).first()
+
+  if (recorded) return
+
+  const reservation = await env.DB.prepare(
+    `SELECT 1 FROM checkout_sessions
+     WHERE scope = ?
+       AND account_id = ?
+       AND stripe_session_id = ?
+     LIMIT 1`
+  ).bind(
+    `pass:${session.metadata.account_id}`,
+    session.metadata.account_id,
+    session.id
+  ).first()
+
+  if (!reservation) {
+    throw new Error('Pass checkout reservation not confirmed.')
+  }
+
+  const subscription = await stripe(
+    env, 'GET', `/subscriptions/${session.subscription}`
+  )
+
+  if (
+    subscription.customer !== session.customer ||
+    subscription.metadata?.kind !== 'pass' ||
+    subscription.metadata?.account_id !== session.metadata.account_id
+  ) {
+    throw new Error('Subscription ownership mismatch.')
+  }
+
+  await env.DB.prepare(
+    `UPDATE accounts SET stripe_subscription_id = ?
+     WHERE id = ?
+       AND stripe_customer_id = ?
+       AND (
+         stripe_subscription_id = ?
+         OR pass_until IS NULL
+         OR pass_until <= ?
+       )`
+  ).bind(
+    subscription.id,
+    session.metadata.account_id,
+    session.customer,
+    subscription.id,
+    new Date().toISOString()
+  ).run()
+
+  await updatePass(env, subscription)
 
   const passAccount = await env.DB.prepare(
     `SELECT pass_until FROM accounts WHERE id = ?`
@@ -463,6 +656,14 @@ export async function handleStripeWebhook(request, env) {
   }
   let event
   try { event = JSON.parse(payload) } catch { return new Response('Bad payload', { status: 400 }) }
+  const mode = stripeMode(env)
+
+  if (!mode || !paymentsOn(env) ||
+      event.livemode !== (mode === 'live')) {
+    console.log('[stripe] Rejected payment environment mismatch')
+    return new Response('Payment environment mismatch', { status: 400 })
+  }
+
   const object = event.data?.object || {}
 
   try {
@@ -470,7 +671,12 @@ export async function handleStripeWebhook(request, env) {
       if (object.metadata?.kind === 'event') await eventPaid(env, object)
       if (object.metadata?.kind === 'pass') await passStarted(env, object)
     } else if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.created') {
-      if (object.metadata?.kind === 'pass' || !object.metadata?.kind) await updatePass(env, object)
+      if (object.metadata?.kind === 'pass' && object.id) {
+        const current = await stripe(
+          env, 'GET', `/subscriptions/${object.id}`
+        )
+        await updatePass(env, current)
+      }
     } else if (event.type === 'invoice.paid') {
       // Each year's renewal moves the pass on another year.
       const subscriptionId = object.subscription || object.parent?.subscription_details?.subscription

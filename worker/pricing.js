@@ -42,19 +42,35 @@ export async function makeLive(env, eventId, via, tierGuests = null) {
   const now = new Date().toISOString()
   const event = await env.DB.prepare(`SELECT status FROM events WHERE id = ? LIMIT 1`).bind(eventId).first()
   if (!event || event.status !== 'draft') return false
+  const eligibility = via === 'pass'
+    ? `AND tier_guests <= ${PASS.maxGuests}
+       AND EXISTS (
+         SELECT 1 FROM event_members m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.event_id = events.id
+           AND m.role = 'owner'
+           AND a.pass_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM checkout_sessions
+         WHERE event_id = events.id
+       )`
+    : ''
+
+
   const results = await env.DB.batch([
     env.DB.prepare(
       `DELETE FROM sessions
        WHERE event_id = ?
          AND EXISTS (
            SELECT 1 FROM events
-           WHERE id = ? AND status = 'draft'
+           WHERE id = ? AND status = 'draft' ${eligibility}
          )`,
     ).bind(eventId, eventId),
     env.DB.prepare(
       `UPDATE events SET status = 'live', paid_at = COALESCE(paid_at, ?), paid_via = ?,
          tier_guests = COALESCE(?, tier_guests), updated_at = ?
-       WHERE id = ? AND status = 'draft'`,
+       WHERE id = ? AND status = 'draft' ${eligibility}`,
     ).bind(now, via, tierGuests, now, eventId),
   ])
   return Boolean(results[1]?.meta?.changes)
