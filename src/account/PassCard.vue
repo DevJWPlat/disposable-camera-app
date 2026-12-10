@@ -106,10 +106,23 @@ function forThisEvent() {
 
 <template>
   <section v-if="pricing" class="ac-pass" :class="{ 'ac-pass--compact': compact }">
-    <template v-if="pricing.pass.active">
+    <template v-if="pricing.pass.founder">
+      <p class="ac-kicker ac-kicker--light">FOUNDER'S PASS</p>
+      <h2 class="ac-pass__title">Your lifetime pass is active</h2>
+      <p class="ac-pass__text">Unlimited events, all available guest packages and no expiry.</p>
+      <p class="ac-pass__this">∞ Unlimited events · No renewal required</p>
+    </template>
+    <template v-else-if="pricing.pass.active">
       <p class="ac-kicker ac-kicker--light">YEARLY PASS</p>
       <h2 class="ac-pass__title">Your pass is active</h2>
-      <p class="ac-pass__text">Events up to {{ pricing.pass.maxGuests }} guests go live without paying again. {{ pricing.pass.renews ? 'Renews' : 'Ends' }} on {{ longDate(pricing.pass.until) }}.</p>
+      <p class="ac-pass__text">Up to {{ pricing.pass.eventLimit }} events per paid year. Events up to {{ pricing.pass.maxGuests }} guests are included; larger events pay the difference. {{ pricing.pass.renews ? 'Renews' : 'Ends' }} on {{ longDate(pricing.pass.until) }}.</p>
+      <template v-if="!pricing.pass.syncing">
+        <p class="ac-pass__this"><strong>{{ pricing.pass.used }} of {{ pricing.pass.eventLimit }} events used</strong> · {{ pricing.pass.remaining }} remaining</p>
+        <progress :value="pricing.pass.used" :max="pricing.pass.eventLimit" aria-label="Yearly pass event usage" style="width:100%;accent-color:currentColor"></progress>
+        <p v-if="pricing.pass.reserved" class="ac-pass__text">{{ pricing.pass.reserved }} allowance slot(s) held by open checkouts.</p>
+        <p v-if="!pricing.pass.remaining" class="ac-pass__text">You have used your yearly allowance. Additional events are available at normal prices.</p>
+      </template>
+      <p v-else class="ac-pass__msg">Your paid allowance is being synchronised. Please contact us before paying again.</p>
       <button v-if="pricing.paymentsOn" class="ac-btn ac-btn--light ac-btn--small" type="button" :disabled="busy" @click="manage">{{ busy ? 'One moment…' : 'Manage your pass' }}
         <span v-if="!busy" aria-hidden="true">↗</span>
       </button>
@@ -121,7 +134,7 @@ function forThisEvent() {
         <p class="ac-pass__price"><strong>{{ money(pricing.pass.pence) }}</strong><span>a year</span></p>
       </div>
       <h2 class="ac-pass__title">Planning lots of events?</h2>
-      <p class="ac-pass__text">Unlimited events for up to {{ pricing.pass.maxGuests }} guests each. Bigger events just pay the difference. Renews yearly, cancel any&nbsp;time.</p>
+      <p class="ac-pass__text">Up to {{ pricing.pass.eventLimit }} events per subscription year, for up to {{ pricing.pass.maxGuests }} guests each. Bigger events just pay the difference. Renews yearly, cancel any&nbsp;time.</p>
       <p v-if="quote" class="ac-pass__this">{{ forThisEvent() }}</p>
       <button class="ac-btn ac-btn--light" type="button" :disabled="busy" @click="buy">{{ busy ? 'One moment…' : 'Get the yearly pass' }}</button>
       <p v-if="message" class="ac-pass__msg" role="status">{{ message }}</p>

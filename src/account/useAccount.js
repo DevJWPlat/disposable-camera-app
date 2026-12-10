@@ -49,8 +49,9 @@ export function quoteFor(guests, data = pricing.value) {
   const tier = data.tiers.find((t) => t.guests === Number(guests))
   if (!tier) return null
   const covered = data.tiers.find((t) => t.guests === data.pass.maxGuests).pence
-  const payPence = data.pass.active ? Math.max(0, tier.pence - covered) : tier.pence
-  return { guests: tier.guests, fullPence: tier.pence, payPence, includedInPass: data.pass.active && payPence === 0 }
+  const eligible = data.pass.active && data.pass.eligible
+  const payPence = data.pass.founder ? 0 : eligible ? Math.max(0, tier.pence - covered) : tier.pence
+  return { guests: tier.guests, fullPence: tier.pence, payPence, includedInPass: Boolean(eligible && payPence === 0) }
 }
 
 // After Stripe sends people back, the payment is confirmed by Stripe's

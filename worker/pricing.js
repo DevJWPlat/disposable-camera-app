@@ -11,7 +11,7 @@ export const TIERS = [
 
 // Yearly pass: unlimited events up to 100 guests each. A bigger event pays
 // the difference between its price and the 100-guest price.
-export const PASS = { pence: 14900, maxGuests: 100 }
+export const PASS = { pence: 14900, maxGuests: 100, eventLimit: 30 }
 
 // Draft events can take this many test photos, which are never kept.
 export const PREVIEW_SHOTS = 5
@@ -33,45 +33,57 @@ export function quote(guests, withPass) {
   return { guests: tier.guests, fullPence: tier.pence, payPence, includedInPass: withPass && payPence === 0 }
 }
 
-// Puts a draft live. Test sessions from the preview are cleared, so a phone
-// used for testing starts with a full roll and isn't counted as a guest.
-// Only ever acts on a draft, so running it twice (e.g. Stripe resending a
-// notification) can never clear a live event's real guests.
-// Returns true if the event was a draft and is now live.
-export async function makeLive(env, eventId, via, tierGuests = null) {
+// A paid billing period is established from Stripe; founders never need Stripe.
+export async function passState(env, account) {
+  const a = await env.DB.prepare('SELECT * FROM odc_pass_state WHERE id = ?').bind(account.id).first()
+  if (!a) throw new Error('Account unavailable.')
+  const founder = Number(a.founder_access) === 1
+  const active = founder || Number(a.active) === 1
+  const used = Number(a.used || 0)
+  const reserved = Number(a.reserved || 0)
+  const syncing = active && !founder && !a.period_key
+  return {
+    founder, active, syncing, periodKey: a.period_key,
+    used, reserved, remaining: founder ? null : Math.max(0, PASS.eventLimit - used),
+    available: founder ? null : Math.max(0, PASS.eventLimit - used - reserved),
+    until: founder ? null : a.pass_until, renews: !founder && Number(a.pass_renews) === 1,
+    eligible: founder || (active && !syncing && used < PASS.eventLimit),
+  }
+}
+
+export async function accountQuote(env, guests, account) {
+  const state = await passState(env, account)
+  const q = quote(guests, state.eligible)
+  if (!q) return null
+  if (state.founder) return { ...q, payPence: 0, includedInPass: true }
+  return { ...q, passPeriodKey: q.payPence < q.fullPence ? state.periodKey : null }
+}
+
+// Puts a draft live. All guards are evaluated within the D1 batch.
+export async function makeLive(env, eventId, via, tierGuests = null, accountId = null, sessionId = null) {
   const now = new Date().toISOString()
-  const event = await env.DB.prepare(`SELECT status FROM events WHERE id = ? LIMIT 1`).bind(eventId).first()
-  if (!event || event.status !== 'draft') return false
-  const eligibility = via === 'pass'
-    ? `AND tier_guests <= ${PASS.maxGuests}
-       AND EXISTS (
-         SELECT 1 FROM event_members m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.event_id = events.id
-           AND m.role = 'owner'
-           AND a.pass_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-       )
-       AND NOT EXISTS (
-         SELECT 1 FROM checkout_sessions
-         WHERE event_id = events.id
-       )`
-    : ''
-
-
+  let guard = ''
+  let args = []
+  if (via === 'pass') {
+    guard = `AND (SELECT COUNT(*) FROM event_members WHERE event_id=events.id AND role='owner')=1
+      AND EXISTS (SELECT 1 FROM event_members m JOIN odc_pass_state a ON a.id=m.account_id
+        WHERE m.event_id=events.id AND m.role='owner' AND a.id=?
+          AND (a.founder_access=1 OR (a.active=1 AND a.period_key IS NOT NULL
+            AND events.tier_guests<=100 AND a.used+a.reserved<${PASS.eventLimit})))
+      AND NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE event_id=events.id)`
+    args = [accountId]
+  } else if (via === 'card') {
+    guard = `AND EXISTS (SELECT 1 FROM checkout_sessions c
+      WHERE c.event_id=events.id AND c.account_id=? AND c.stripe_session_id=?)`
+    args = [accountId, sessionId]
+  }
+  const condition = `id=? AND status='draft' AND is_active=1 AND purged_at IS NULL ${guard}`
   const results = await env.DB.batch([
-    env.DB.prepare(
-      `DELETE FROM sessions
-       WHERE event_id = ?
-         AND EXISTS (
-           SELECT 1 FROM events
-           WHERE id = ? AND status = 'draft' ${eligibility}
-         )`,
-    ).bind(eventId, eventId),
-    env.DB.prepare(
-      `UPDATE events SET status = 'live', paid_at = COALESCE(paid_at, ?), paid_via = ?,
-         tier_guests = COALESCE(?, tier_guests), updated_at = ?
-       WHERE id = ? AND status = 'draft' ${eligibility}`,
-    ).bind(now, via, tierGuests, now, eventId),
+    env.DB.prepare(`DELETE FROM sessions WHERE event_id=? AND EXISTS
+      (SELECT 1 FROM events WHERE ${condition})`).bind(eventId,eventId,...args),
+    env.DB.prepare(`UPDATE events SET status='live', paid_at=COALESCE(paid_at,?), paid_via=?,
+      tier_guests=COALESCE(?,tier_guests), updated_at=? WHERE ${condition}`)
+      .bind(now,via,tierGuests,now,eventId,...args),
   ])
   return Boolean(results[1]?.meta?.changes)
 }

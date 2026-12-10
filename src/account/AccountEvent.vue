@@ -261,6 +261,7 @@ async function goLive() {
       loadEvent(data.event)
       lastSaved = JSON.stringify(payload())
       previewKey.value++
+      await loadPricing({ force: true }).catch(() => {})
     } else {
       const data = await apiRequest(`/api/account/events/${event.value.slug}/checkout`, { method: 'POST', body: '{}' })
       // Off to Stripe's payment page; they come back to ?paid=1.

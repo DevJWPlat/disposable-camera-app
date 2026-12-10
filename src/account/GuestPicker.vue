@@ -13,7 +13,7 @@ function priceLabel(guests) {
   const q = quoteFor(guests)
   if (!q) return ''
   if (q.includedInPass) return 'Included'
-  return money(pricing.value?.pass.active ? q.payPence : q.fullPence)
+  return money(q.payPence)
 }
 </script>
 
@@ -32,7 +32,7 @@ function priceLabel(guests) {
     >
       <span>Up to {{ tier.guests }}</span>
       <strong>{{ priceLabel(tier.guests) }}</strong>
-      <small v-if="pricing.pass.active">with your pass</small>
+      <small v-if="pricing.pass.eligible">with your pass</small>
     </button>
     <a class="ac-tier ac-tier--quote" href="https://onlinedisposablecamera.co.uk/#contact">
       <span>More than 250</span>

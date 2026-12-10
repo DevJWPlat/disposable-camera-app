@@ -8,7 +8,7 @@
 // Secrets: STRIPE_SECRET_KEY (sk_test_... or sk_live_...) and
 // STRIPE_WEBHOOK_SECRET (whsec_..., from the webhook endpoint in Stripe).
 
-import { PASS, makeLive, tierFor } from './pricing.js'
+import { PASS, TIERS, makeLive, tierFor, passState, accountQuote } from './pricing.js'
 
 const API = 'https://api.stripe.com/v1'
 const SIGNATURE_TOLERANCE_SECONDS = 300
@@ -106,62 +106,46 @@ const appOrigin = (env) =>
 
 async function protectedCheckout(env, scope, accountId, eventId, params) {
   const attemptId = crypto.randomUUID()
-
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO checkout_sessions
-       (scope, attempt_id, account_id, event_id, params_json, created_at)
-     SELECT ?, ?, ?, ?, ?, ?
-     WHERE EXISTS (
-       SELECT 1 FROM accounts a
-       WHERE a.id = ?
-       AND CASE
-         WHEN ? IS NULL THEN
-           a.pass_until IS NULL OR
-           a.pass_until <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         ELSE
-           EXISTS (
-             SELECT 1 FROM events e
-             JOIN event_members m ON m.event_id = e.id
-             WHERE e.id = ?
-               AND e.status = 'draft'
-               AND e.is_active = 1
-               AND e.purged_at IS NULL
-               AND m.account_id = a.id
-               AND m.role = 'owner'
-               AND e.tier_guests = ?
-               AND ? = MAX(0,
-                 CASE e.tier_guests
-                   WHEN 25 THEN 1499
-                   WHEN 50 THEN 2499
-                   WHEN 100 THEN 3999
-                   WHEN 175 THEN 5499
-                   WHEN 250 THEN 6999
-                 END -
-                 CASE
-                   WHEN a.pass_until >
-                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                   THEN 3999
-                   ELSE 0
-                 END
-               )
-           )
-       END
-     )`,
-  ).bind(
-    scope, attemptId, accountId, eventId,
-    JSON.stringify(params), new Date().toISOString(),
-    accountId, eventId, eventId,
-    Number(params.metadata?.tier_guests || 0),
-    Number(params.line_items?.[0]?.price_data?.unit_amount || 0),
-  ).run()
+  const periodKey = params.metadata?.pass_period_key || null
+  const amount = Number(params.line_items?.[0]?.price_data?.unit_amount || 0)
+  const tier = Number(params.metadata?.tier_guests || 0)
+  const tierPrices = TIERS.map(t => `WHEN ${t.guests} THEN ${t.pence}`).join(' ')
+  const covered = tierFor(PASS.maxGuests).pence
+  const discounted = `a.active=1 AND a.period_key IS NOT NULL AND a.used<${PASS.eventLimit}`
+  const valid = `a.id=? AND a.founder_access=0 AND CASE WHEN ? IS NULL THEN a.active=0
+    ELSE EXISTS (SELECT 1 FROM events e JOIN event_members m ON m.event_id=e.id
+      WHERE e.id=? AND e.status='draft' AND e.is_active=1 AND e.purged_at IS NULL
+        AND m.account_id=a.id AND m.role='owner' AND e.tier_guests=?
+        AND NOT (a.active=1 AND a.period_key IS NULL)
+        AND ?=MAX(0, CASE e.tier_guests ${tierPrices} END - CASE WHEN ${discounted} THEN ${covered} ELSE 0 END)
+        AND ? IS CASE WHEN ${discounted} THEN a.period_key ELSE NULL END)
+    END`
+  const bind = [accountId,eventId,eventId,tier,amount,periodKey]
+  if (!(await env.DB.prepare(`SELECT 1 FROM odc_pass_state a WHERE ${valid}`).bind(...bind).first())) {
+    throw new Error('Your event or pass has changed. Refresh the page before checking out.')
+  }
+  // Do not insert when another draft holds the last allowance slot.
+  // An existing reservation is still eligible for safe reuse below.
+  await env.DB.prepare(`INSERT OR IGNORE INTO checkout_sessions
+    (scope,attempt_id,account_id,event_id,params_json,created_at,pass_period_key)
+    SELECT ?,?,?,?,?,?,? FROM odc_pass_state a WHERE ${valid}
+      AND (? IS NULL OR a.used+a.reserved<${PASS.eventLimit})
+      AND NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE scope=?)`)
+    .bind(scope,attemptId,accountId,eventId,JSON.stringify(params),new Date().toISOString(),periodKey,
+      ...bind,periodKey,scope).run()
 
   const row = await env.DB.prepare(
     `SELECT * FROM checkout_sessions WHERE scope = ? LIMIT 1`,
   ).bind(scope).first()
 
   if (!row || row.account_id !== accountId) {
-    throw new Error('Checkout is currently unavailable. Please contact us.')
+    throw new Error('Checkout is unavailable. Another checkout may be holding your final pass allowance. Cancel it or refresh and try again.')
   }
+  const previous = JSON.parse(row.params_json)
+  const samePackage = previous.mode === params.mode &&
+    previous.metadata?.tier_guests === params.metadata?.tier_guests &&
+    (previous.metadata?.pass_period_key || null) === periodKey &&
+    previous.line_items?.[0]?.price_data?.unit_amount === amount
 
   if (row.stripe_session_id) {
     const existing = await stripe(
@@ -169,14 +153,6 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
     )
 
     if (existing.status === 'open' && existing.url) {
-      const previous = JSON.parse(row.params_json)
-
-      const samePackage =
-        previous.mode === params.mode &&
-        previous.metadata?.tier_guests === params.metadata?.tier_guests &&
-        previous.line_items?.[0]?.price_data?.unit_amount ===
-          params.line_items?.[0]?.price_data?.unit_amount
-
       if (samePackage) {
         return existing
       }
@@ -275,6 +251,8 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
      WHERE scope = ? AND attempt_id = ?`,
   ).bind(session.id, scope, row.attempt_id).run()
 
+  if (!samePackage) return protectedCheckout(env, scope, accountId, eventId, params)
+
   if (session.status !== 'open' || !session.url) {
     throw new Error('Your checkout is no longer open. Please try again.')
   }
@@ -343,7 +321,7 @@ export async function eventCheckout(env, account, event, quote) {
         product_data: { name: `${event.title}: disposable camera`, description: `${label}. ${event.slug}.${env.APP_DOMAIN}`, ...productTax(env) },
       },
     }],
-    metadata: { kind: 'event', account_id: account.id, event_id: String(event.id), tier_guests: String(quote.guests) },
+    metadata: { kind: 'event', account_id: account.id, event_id: String(event.id), tier_guests: String(quote.guests), ...(quote.passPeriodKey ? { pass_period_key: quote.passPeriodKey } : {}) },
     payment_intent_data: { description: `${event.title} (${event.slug})` },
     ...taxParams(env),
     success_url: `${appOrigin(env)}/events/${event.slug}?paid=1`,
@@ -368,7 +346,7 @@ export async function passCheckout(env, account, returnPath = '/') {
         unit_amount: PASS.pence,
         recurring: { interval: 'year' },
         ...priceTax(env),
-        product_data: { name: 'Yearly pass', description: `Unlimited events up to ${PASS.maxGuests} guests each`, ...productTax(env) },
+        product_data: { name: 'Yearly pass', description: `${PASS.eventLimit} events per paid subscription year, up to ${PASS.maxGuests} guests each`, ...productTax(env) },
       },
     }],
     metadata: { kind: 'pass', account_id: account.id },
@@ -429,33 +407,43 @@ function periodEnd(subscription) {
 }
 
 async function updatePass(env, subscription) {
-  if (subscription.metadata?.kind !== 'pass') return
-
-  const account = await env.DB.prepare(
-    `SELECT id, pass_until FROM accounts
-     WHERE stripe_customer_id = ?
-       AND stripe_subscription_id = ?
-       AND id = ?
-     LIMIT 1`
-  ).bind(
-    subscription.customer,
-    subscription.id,
-    subscription.metadata?.account_id || ''
-  ).first()
-
-  if (!account) return
-  const live = ['active', 'trialing', 'past_due'].includes(subscription.status)
-  const end = periodEnd(subscription)
-  if (live && end) {
-    await env.DB.prepare(`UPDATE accounts SET pass_until = ?, pass_renews = ?
-       WHERE id = ? AND stripe_subscription_id = ?`)
-      .bind(end, (subscription.cancel_at_period_end || subscription.cancel_at) ? 0 : 1, account.id, subscription.id).run()
-  } else if (['canceled', 'unpaid', 'incomplete_expired'].includes(subscription.status)) {
-    // Ended (at the end of the year, or cancelled straight away): stop now.
-    const now = new Date().toISOString()
-    await env.DB.prepare(`UPDATE accounts SET pass_until = CASE WHEN pass_until > ? THEN ? ELSE pass_until END, pass_renews = 0 WHERE id = ? AND stripe_subscription_id = ?`)
-      .bind(now, now, account.id, subscription.id).run()
+  if (subscription.metadata?.kind !== 'pass') return false
+  const account = await env.DB.prepare(`SELECT id, pass_until, pass_period_start FROM accounts
+    WHERE stripe_customer_id=? AND stripe_subscription_id=? AND id=? LIMIT 1`)
+    .bind(subscription.customer,subscription.id,subscription.metadata?.account_id || '').first()
+  if (!account) return false
+  const now = new Date().toISOString()
+  if (['canceled','unpaid','incomplete_expired'].includes(subscription.status)) {
+    await env.DB.prepare(`UPDATE accounts SET pass_until=CASE WHEN pass_until>? THEN ? ELSE pass_until END,
+      pass_renews=0 WHERE id=? AND stripe_subscription_id=?`).bind(now,now,account.id,subscription.id).run()
+    return false
   }
+  if (!['active','past_due'].includes(subscription.status)) return false
+  const item = subscription.items?.data?.[0]
+  const startSeconds = subscription.current_period_start || item?.current_period_start
+  const endSeconds = subscription.current_period_end || item?.current_period_end
+  const start = startSeconds ? new Date(startSeconds*1000).toISOString() : null
+  const end = periodEnd(subscription)
+  const renews = (subscription.cancel_at_period_end || subscription.cancel_at) ? 0 : 1
+  const invoiceId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id
+  let paid = false
+  if (start && end && invoiceId) {
+    const invoice = await stripe(env,'GET',`/invoices/${invoiceId}`)
+    const subId = invoice.subscription || invoice.parent?.subscription_details?.subscription
+    paid = invoice.status === 'paid' && subId === subscription.id &&
+      Boolean(invoice.lines?.data?.some(line => line.period?.start === startSeconds && line.period?.end === endSeconds &&
+        (line.subscription === subscription.id || line.type === 'subscription' ||
+         line.parent?.subscription_item_details?.subscription === subscription.id)))
+  }
+  if (paid) {
+    await env.DB.prepare(`UPDATE accounts SET pass_until=?,pass_period_start=?,pass_renews=?
+      WHERE id=? AND stripe_subscription_id=? AND (pass_period_start IS NULL OR pass_period_start<=?)`)
+      .bind(end,start,renews,account.id,subscription.id,start).run()
+  } else {
+    await env.DB.prepare(`UPDATE accounts SET pass_renews=? WHERE id=? AND stripe_subscription_id=?`)
+      .bind(renews,account.id,subscription.id).run()
+  }
+  return paid
 }
 
 const money = (pence) => `£${(pence / 100).toFixed(2)}`
@@ -501,8 +489,30 @@ async function eventPaid(env, session) {
   }
   // Going live is safe to repeat; the payment record makes sure the emails
   // only go once, even if Stripe sends this notification again.
-  const wentLive = await makeLive(env, eventId, 'card', tier?.guests || null)
-  if (!(await recordPayment(env, session.id, { kind: 'event', accountId: session.metadata.account_id, eventId, amount: session.amount_total }))) return
+  const already = await env.DB.prepare('SELECT 1 FROM payments WHERE stripe_id=?').bind(session.id).first()
+  if (already) {
+    await env.DB.prepare('DELETE FROM checkout_sessions WHERE event_id=? AND stripe_session_id=?').bind(eventId,session.id).run()
+    return
+  }
+  const reservation = await env.DB.prepare(`SELECT * FROM checkout_sessions
+    WHERE event_id=? AND account_id=? AND stripe_session_id=?`).bind(eventId,session.metadata.account_id,session.id).first()
+  if (!reservation) throw new Error('Paid event checkout reservation not confirmed.')
+  const expected = JSON.parse(reservation.params_json)
+  if (session.currency !== 'gbp' || session.amount_total !== expected.line_items?.[0]?.price_data?.unit_amount ||
+      String(tier.guests) !== expected.metadata?.tier_guests ||
+      (session.metadata?.pass_period_key || null) !== reservation.pass_period_key) {
+    throw new Error('Paid checkout does not match reservation.')
+  }
+  const wentLive = await makeLive(env,eventId,'card',tier.guests,session.metadata.account_id,session.id)
+  if (!wentLive) {
+    const current = await env.DB.prepare('SELECT status,paid_via,tier_guests FROM events WHERE id=?').bind(eventId).first()
+    if (current?.status !== 'live' || current.paid_via !== 'card' || Number(current.tier_guests) !== tier.guests) {
+      throw new Error('Payment received but event activation needs investigation.')
+    }
+  }
+  const freshPayment = await recordPayment(env, session.id, { kind: 'event', accountId: session.metadata.account_id, eventId, amount: session.amount_total })
+  await env.DB.prepare('DELETE FROM checkout_sessions WHERE event_id=? AND stripe_session_id=?').bind(eventId,session.id).run()
+  if (!freshPayment) return
   const event = await env.DB.prepare(`SELECT id, slug, title, gallery_unlock_at FROM events WHERE id = ? LIMIT 1`).bind(eventId).first()
   const account = await env.DB.prepare(`SELECT email FROM accounts WHERE id = ? LIMIT 1`).bind(session.metadata.account_id).first()
   if (!event) return
@@ -613,7 +623,7 @@ async function passStarted(env, session) {
   }
 
   await env.DB.prepare(
-    `UPDATE accounts SET stripe_subscription_id = ?
+    `UPDATE accounts SET pass_period_start = CASE WHEN stripe_subscription_id = ? THEN pass_period_start ELSE NULL END, stripe_subscription_id = ?
      WHERE id = ?
        AND stripe_customer_id = ?
        AND (
@@ -623,13 +633,16 @@ async function passStarted(env, session) {
        )`
   ).bind(
     subscription.id,
+    subscription.id,
     session.metadata.account_id,
     session.customer,
     subscription.id,
     new Date().toISOString()
   ).run()
 
-  await updatePass(env, subscription)
+  if (!(await updatePass(env, subscription))) {
+    throw new Error('Paid subscription period not yet confirmed.')
+  }
 
   const passAccount = await env.DB.prepare(
     `SELECT pass_until FROM accounts WHERE id = ?`

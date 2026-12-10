@@ -6,7 +6,7 @@
 // them live.
 
 import { isReservedSlug } from './builder.js'
-import { TIERS, PASS, PREVIEW_SHOTS, tierFor, hasPass, quote, makeLive } from './pricing.js'
+import { TIERS, PASS, PREVIEW_SHOTS, tierFor, passState, accountQuote, makeLive } from './pricing.js'
 import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
@@ -107,7 +107,7 @@ async function eventView(env, e, account) {
       ).bind(e.id).first()
     )
     view.previewShots = PREVIEW_SHOTS
-    view.quote = quote(view.tierGuests, hasPass(account))
+    view.quote = await accountQuote(env, view.tierGuests, account)
   }
   return view
 }
@@ -119,13 +119,12 @@ async function findMemberEvent(env, slug, accountId) {
   ).bind(slug, accountId).first()
 }
 
-function pricing(account, env) {
+async function pricing(account, env) {
+  const state = await passState(env, account)
   return {
-    ok: true,
-    tiers: TIERS,
-    pass: { pence: PASS.pence, maxGuests: PASS.maxGuests, active: hasPass(account), until: account.passUntil || null, renews: account.passRenews !== 0 },
-    paymentsOn: paymentsOn(env),
-    previewShots: PREVIEW_SHOTS,
+    ok: true, tiers: TIERS,
+    pass: { ...state, periodKey: undefined, pence: PASS.pence, maxGuests: PASS.maxGuests, eventLimit: PASS.eventLimit },
+    paymentsOn: paymentsOn(env), previewShots: PREVIEW_SHOTS,
   }
 }
 
@@ -144,10 +143,10 @@ async function deleteR2Prefix(bucket, prefix) {
 export async function handleCustomer(request, env, url, account, path) {
   const method = request.method
 
-  if (path === '/pricing' && method === 'GET') return json(pricing(account, env))
+  if (path === '/pricing' && method === 'GET') return json(await pricing(account, env))
 
   if (path === '/pass/checkout' && method === 'POST') {
-    if (hasPass(account)) return fail('Your yearly pass is already active.')
+    if ((await passState(env, account)).active) return fail('Your pass is already active.')
     if (!paymentsOn(env)) return fail(PAYMENTS_OFF, 503, { paymentsOff: true })
     const body = await readBody(request)
     try {
@@ -158,6 +157,7 @@ export async function handleCustomer(request, env, url, account, path) {
   }
 
   if (path === '/pass/manage' && method === 'POST') {
+    if ((await passState(env, account)).founder) return fail('Your lifetime pass has no subscription to manage.')
     if (!paymentsOn(env)) return fail(PAYMENTS_OFF, 503, { paymentsOff: true })
     try {
       return json({ ok: true, url: await billingPortal(env, account) })
@@ -327,7 +327,9 @@ export async function handleCustomer(request, env, url, account, path) {
   if (action === '/go-live' && method === 'POST') {
     if (!isOwner) return fail('Only the event’s owner can put it live.', 403)
     if (!isDraft) return fail('This event is already live.')
-    const q = quote(event.tier_guests, hasPass(account))
+    const state = await passState(env, account)
+    if (state.syncing) return fail('Your paid pass is being synchronised. Please contact us before paying again.', 409)
+    const q = await accountQuote(env, event.tier_guests, account)
     if (!q) return fail('Choose how many guests you’re expecting first.')
     if (!q.includedInPass) return fail('This event needs paying for first.', 402, { needsPayment: true, payPence: q.payPence })
     const pendingCheckout = await env.DB.prepare(
@@ -361,7 +363,7 @@ export async function handleCustomer(request, env, url, account, path) {
 
     try {
       const activated = await makeLive(
-        env, event.id, 'pass'
+        env, event.id, 'pass', null, account.id
       )
 
       if (!activated) {
@@ -401,7 +403,9 @@ export async function handleCustomer(request, env, url, account, path) {
   if (action === '/checkout' && method === 'POST') {
     if (!isOwner) return fail('Only the event’s owner can pay for it.', 403)
     if (!isDraft) return fail('This event is already live.')
-    const q = quote(event.tier_guests, hasPass(account))
+    const state = await passState(env, account)
+    if (state.syncing) return fail('Your paid pass is being synchronised. Please contact us before paying again.', 409)
+    const q = await accountQuote(env, event.tier_guests, account)
     if (!q) return fail('Choose how many guests you’re expecting first.')
     if (q.includedInPass) return fail('This one’s included in your yearly pass, so there’s nothing to pay.')
     if (!paymentsOn(env)) return fail(PAYMENTS_OFF, 503, { paymentsOff: true })
