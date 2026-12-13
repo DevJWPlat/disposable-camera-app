@@ -9,6 +9,8 @@ import { isReservedSlug } from './builder.js'
 import { TIERS, PASS, PREVIEW_SHOTS, tierFor, passState, accountQuote, makeLive } from './pricing.js'
 import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
+import { founderAllowed, founderOverview } from './founder.js'
+
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
 const MAX_DRAFTS = 20
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024
@@ -124,7 +126,7 @@ async function pricing(account, env) {
   return {
     ok: true, tiers: TIERS,
     pass: { ...state, periodKey: undefined, pence: PASS.pence, maxGuests: PASS.maxGuests, eventLimit: PASS.eventLimit },
-    paymentsOn: paymentsOn(env), previewShots: PREVIEW_SHOTS,
+    paymentsOn: paymentsOn(env), previewShots: PREVIEW_SHOTS, founderAdmin: founderAllowed(env, account),
   }
 }
 
@@ -142,6 +144,13 @@ async function deleteR2Prefix(bucket, prefix) {
 
 export async function handleCustomer(request, env, url, account, path) {
   const method = request.method
+
+  if (path === '/founder/overview' && method === 'GET') {
+    if (!founderAllowed(env, account)) return fail('Not found.', 404)
+    const range = url.searchParams.get('range') || '30'
+    if (!['7', '30', 'all'].includes(range)) return fail('Invalid date range.')
+    return json({ ok: true, overview: await founderOverview(env, range) })
+  }
 
   if (path === '/pricing' && method === 'GET') return json(await pricing(account, env))
 
