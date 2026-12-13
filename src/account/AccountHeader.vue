@@ -1,11 +1,31 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { apiRequest } from '@/composables/api.js'
 import { useRouter, useRoute } from 'vue-router'
 import logo from './logo-long.png'
 import { account, signOut } from './useAccount.js'
 
 const router = useRouter()
 const route = useRoute()
+const founderAdmin = ref(false)
+
+watch(
+  () => account.value?.id,
+  async (id, previous, onCleanup) => {
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    founderAdmin.value = false
+    if (!id) return
+
+    try {
+      await apiRequest('/api/account/founder/overview?range=7')
+      if (!cancelled) founderAdmin.value = true
+    } catch {
+      if (!cancelled) founderAdmin.value = false
+    }
+  },
+  { immediate: true }
+)
 
 const logoutDialog = ref(null)
 const leaving = ref(false)
@@ -43,8 +63,13 @@ async function leave() {
         <img :src="logo" alt="Online Disposable Camera" />
       </a>
       <nav v-if="account" class="ac-header__nav" aria-label="Account navigation">
-        <RouterLink to="/" :class="{ 'is-active': route.name !== 'account-new' }">My events</RouterLink>
+        <RouterLink to="/" :class="{ 'is-active': !['account-new', 'account-founder'].includes(route.name) }">My events</RouterLink>
         <RouterLink to="/events/new" :class="{ 'is-active': route.name === 'account-new' }">Create event</RouterLink>
+        <RouterLink
+          v-if="founderAdmin"
+          to="/founder"
+          :class="{ 'is-active': route.name === 'account-founder' }"
+        >Founder</RouterLink>
       </nav>
       <div v-if="account" class="ac-header__who">
         <span class="ac-header__email">{{ account.email }}</span>

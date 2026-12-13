@@ -12,6 +12,7 @@ import { loadPricing, money, quoteFor, waitUntil, clearQuery } from './useAccoun
 import { resizeImage, isoToLocalInput, localInputToIso } from './photos.js'
 import '@/builder/builder.css'
 import './account.css'
+import './founder-fields.css'
 
 const route = useRoute()
 const router = useRouter()
@@ -249,7 +250,50 @@ async function cancelCheckout() {
 
 const payBusy = ref(false)
 const payMessage = ref('')
+const promoCode = ref('')
+const promoBusy = ref(false)
+const promoMessage = ref('')
+const promoResult = ref(null)
+const promoApplied = computed(() => Boolean(promoResult.value &&
+  promoResult.value.code === promoCode.value.trim().toUpperCase() &&
+  promoResult.value.guests === Number(form.tierGuests) && promoResult.value.slug === event.value?.slug))
+watch(() => [promoCode.value, form.tierGuests, event.value?.slug], () => {
+  promoResult.value = null
+  promoMessage.value = ''
+})
+async function promoAction(redeem = false) {
+  if (payBusy.value || cancelBusy.value || promoBusy.value || !isDraft.value || !isOwner.value) return
+  if (redeem && !promoApplied.value) return
+  promoBusy.value = true
+  promoMessage.value = ''
+  const code = promoCode.value.trim().toUpperCase()
+  const guests = Number(form.tierGuests)
+  const slug = event.value.slug
+  try {
+    await saveNow()
+    if (saveState.value !== 'saved' || lastSaved !== JSON.stringify(payload()) || !isDraft.value ||
+        event.value.slug !== slug || Number(form.tierGuests) !== guests || promoCode.value.trim().toUpperCase() !== code)
+      throw new Error('Save your current event details before using a code.')
+    const data = await apiRequest(`/api/account/events/${slug}/${redeem ? 'promo-redeem' : 'promo-check'}`, {
+      method: 'POST', body: JSON.stringify({code,guests})
+    })
+    if (redeem) {
+      loadEvent(data.event)
+      lastSaved = JSON.stringify(payload())
+      previewKey.value++
+      await loadPricing({force:true}).catch(() => {})
+      justWentLive.value = true
+    } else if (promoCode.value.trim().toUpperCase() === code && Number(form.tierGuests) === guests && event.value?.slug === slug) {
+      promoResult.value = {...data.promotion,slug}
+    }
+  } catch (err) {
+    promoResult.value = null
+    promoMessage.value = err.message
+  } finally { promoBusy.value = false }
+}
+function removePromo() { promoCode.value = ''; promoResult.value = null; promoMessage.value = '' }
 async function goLive() {
+  if (promoBusy.value || promoApplied.value || payBusy.value || cancelBusy.value) return
   if (payBusy.value || cancelBusy.value) return
   payBusy.value = true
   payMessage.value = ''
@@ -548,7 +592,7 @@ onMounted(async () => {
                     <p class="ac-golive__what">Up to {{ quote.guests }} guests · {{ themeName() }}</p>
                     <p class="ac-small ac-small--tight">{{ form.title }}</p>
                   </div>
-                  <p class="ac-golive__price">
+                  <p v-if="!promoApplied" class="ac-golive__price">
                     <template v-if="quote.includedInPass"><strong>£0</strong><span>with your pass</span></template>
                     <template v-else><strong>{{ money(quote.payPence) }}</strong><span>{{ quote.payPence < quote.fullPence ? 'with your pass' : 'one-off' }}</span></template>
                   </p>
@@ -561,7 +605,19 @@ onMounted(async () => {
                   <li>Three months of photo storage</li>
                 </ul>
                 </div>
-                <button class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="payBusy || cancelBusy" @click="goLive">
+                <div class="odc-promo-entry">
+                  <label class="odc-field"><span class="odc-field__label">Have a promotional code?</span>
+                    <input class="odc-input" v-model.trim="promoCode" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Enter your code" :disabled="promoBusy || payBusy || cancelBusy" />
+                  </label>
+                  <div class="odc-promo-actions">
+                    <button v-if="!promoApplied" type="button" class="ac-btn ac-btn--ghost" :disabled="promoBusy || payBusy || cancelBusy || !promoCode" @click="promoAction(false)">{{ promoBusy ? 'Checking…' : 'Apply code' }}</button>
+                    <button v-else type="button" class="ac-btn ac-btn--ghost" :disabled="promoBusy || payBusy || cancelBusy" @click="removePromo">Remove code</button>
+                  </div>
+                  <p v-if="promoMessage" class="ac-error" role="alert">{{ promoMessage }}</p>
+                  <div v-if="promoApplied" class="odc-promo-success" role="status"><strong>Code applied · £0.00</strong><p>Your selected package is covered. No card or annual pass credit needed.</p></div>
+                  <button v-if="promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="promoBusy || payBusy || cancelBusy" @click="promoAction(true)">{{ promoBusy ? 'Activating…' : 'Activate free event' }}</button>
+                </div>
+                <button v-if="!promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="payBusy || cancelBusy || promoBusy" @click="goLive">
                   {{ payBusy ? 'One moment…' : quote.includedInPass ? 'Go live' : `Continue to checkout · ${money(quote.payPence)}` }}
                 </button>
                 <div v-if="event.checkoutPending" class="ac-checkout-pending">
@@ -865,4 +921,11 @@ onMounted(async () => {
   overflow-wrap: anywhere;
 }
 
+</style>
+
+<style scoped>
+.odc-promo-entry{display:grid;gap:12px;margin:18px 0;padding:16px;border:1px solid #e4dfeb;border-radius:16px;background:#faf8ff}
+.odc-promo-actions{display:flex;flex-wrap:wrap;gap:8px}
+.odc-promo-success{color:#5125b5;padding:12px;border-radius:12px;background:#eee7ff}
+.odc-promo-success p{margin:5px 0 0;font-size:13px}
 </style>

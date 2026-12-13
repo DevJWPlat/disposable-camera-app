@@ -1,0 +1,17 @@
+/* Shared branded controls for founder pages. Opt-in classes avoid changing customer screens. */
+.odc-field { display:grid; gap:8px; min-width:0; }
+.odc-field__label { font-size:14px; font-weight:600; color:#292626; }
+.odc-listbox { position:relative; min-width:0; }
+.odc-input, .odc-textarea, .odc-listbox__trigger { box-sizing:border-box; width:100%; min-height:44px; border:1px solid #ded9e5; border-radius:14px; padding:10px 15px; background:#fff; color:#101010; font:inherit; }
+.odc-textarea { min-height:110px; resize:vertical; }
+.odc-input::placeholder, .odc-textarea::placeholder { color:#736d79; }
+.odc-input:focus, .odc-textarea:focus, .odc-listbox__trigger:focus-visible, .odc-listbox__trigger.is-open { outline:2px solid #7437ff; outline-offset:2px; }
+.odc-listbox__trigger, .odc-listbox__option { display:flex; align-items:center; justify-content:space-between; gap:12px; text-align:left; cursor:pointer; }
+.odc-listbox__trigger svg { flex-shrink:0; transition:transform .15s ease; }
+.odc-listbox__trigger.is-open svg { transform:rotate(180deg); }
+.odc-listbox__trigger[aria-disabled=true], .odc-input:disabled, .odc-textarea:disabled { opacity:.6; cursor:default; }
+.odc-listbox__menu { position:absolute; top:calc(100% + 8px); left:0; right:0; min-width:150px; z-index:50; padding:6px; border:1px solid #e4dfeb; border-radius:16px; background:#fff; box-shadow:0 12px 32px #20103922; max-height:260px; overflow:auto; }
+.odc-listbox__option { width:100%; min-height:44px; padding:10px 12px; border:0; border-radius:10px; background:transparent; color:#101010; font:inherit; }
+.odc-listbox__option:hover, .odc-listbox__option:focus-visible { background:#f5f0ff; outline:2px solid #7437ff; outline-offset:-2px; }
+.odc-listbox__option[aria-pressed=true] { background:#eee7ff; color:#5421c4; font-weight:600; }
+@media (prefers-reduced-motion:reduce) { .odc-listbox__trigger svg { transition:none; } }

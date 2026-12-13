@@ -5,7 +5,6 @@ import { longDate } from '@/composables/eventFormat.js'
 import { themeLabel } from '@/builder/themeFields.js'
 import AccountHeader from './AccountHeader.vue'
 import PassCard from './PassCard.vue'
-import FounderOverview from './FounderOverview.vue'
 import { account, pricing, loadPricing, waitUntil, clearQuery } from './useAccount.js'
 import { useRoute } from 'vue-router'
 import './account.css'
@@ -79,7 +78,6 @@ onMounted(async () => {
         <RouterLink class="ac-btn ac-btn--primary" to="/events/new">Create an event <span aria-hidden="true">→</span></RouterLink>
       </div>
 
-      <FounderOverview v-if="!loading && !error && pricing?.founderAdmin" />
 
       <p v-if="passArriving" class="ac-banner" role="status">Thanks for getting the yearly pass. Setting it up…</p>
       <p v-if="loading" class="ac-lead">Loading your events…</p>

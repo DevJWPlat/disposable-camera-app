@@ -2,6 +2,7 @@ import { loadAccount } from './useAccount.js'
 
 // Pages at app.<domain>. Pages marked auth need a signed-in account.
 export const accountRoutes = [
+  { path: '/founder', name: 'account-founder', component: () => import('./FounderDashboard.vue'), meta: { auth: true } },
   { path: '/', name: 'account-events', component: () => import('./AccountEvents.vue'), meta: { auth: true } },
   { path: '/events/new', name: 'account-new', component: () => import('./AccountNew.vue'), meta: { auth: true } },
   { path: '/events/:slug', name: 'account-event', component: () => import('./AccountEvent.vue'), meta: { auth: true } },

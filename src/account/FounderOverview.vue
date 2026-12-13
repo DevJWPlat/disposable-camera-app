@@ -1,7 +1,14 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import AcListbox from './AcListbox.vue'
+import './founder-fields.css'
 import { apiRequest } from '@/composables/api.js'
 const range = ref('30')
+const periodOptions = [
+  { value: '7', label: 'Last 7 days' },
+  { value: '30', label: 'Last 30 days' },
+  { value: 'all', label: 'All time' },
+]
 const data = ref(null)
 const busy = ref(false)
 const error = ref('')
@@ -34,7 +41,7 @@ onMounted(load)
   <section class="fd-panel ac-card" aria-labelledby="fd-title">
     <div class="fd-head">
       <div><p class="ac-kicker">PRIVATE · FOUNDER</p><h2 id="fd-title" class="ac-h2">Business overview</h2><p class="ac-lead">Your platform at a glance.</p></div>
-      <div class="fd-actions"><label for="fd-range">Period</label><select id="fd-range" v-model="range" :disabled="busy" @change="load"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="all">All time</option></select><button class="ac-btn ac-btn--ghost ac-btn--small" type="button" :disabled="busy" @click="load">Refresh</button></div>
+      <div class="fd-actions"><AcListbox v-model="range" label="Period" :options="periodOptions" :disabled="busy" @update:model-value="load" /><button class="ac-btn ac-btn--ghost ac-btn--small" type="button" :disabled="busy" @click="load">Refresh</button></div>
     </div>
     <p v-if="error" role="alert" class="ac-error">{{ error }}</p>
     <p v-if="busy" role="status">Loading business statistics…</p>
@@ -50,7 +57,10 @@ onMounted(load)
 .fd-panel { margin: 24px 0; padding: 24px; }
 .fd-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; }
 .fd-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:14px; }
-.fd-actions select { font:inherit; padding:8px; border:1px solid #d8d2e3; border-radius:8px; background:white; color:#101010; }
+.fd-actions { align-items:center; gap:12px; }
+.fd-actions :deep(.odc-field) { display:flex; align-items:center; gap:10px; }
+.fd-actions :deep(.odc-listbox) { min-width:165px; }
+@media (max-width:480px) { .fd-actions { width:100%; } .fd-actions :deep(.odc-field) { flex:1; } .fd-actions :deep(.odc-listbox) { flex:1; min-width:0; } }
 .fd-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
 .fd-stat { padding:16px; border:1px solid #e8e0f2; background:#f8f5ff; border-radius:12px; display:flex; flex-direction:column; gap:8px; }
 .fd-stat span { font-size:13px; color:#5f5b56; }

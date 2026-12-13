@@ -10,6 +10,7 @@ import { TIERS, PASS, PREVIEW_SHOTS, tierFor, passState, accountQuote, makeLive 
 import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
 import { founderAllowed, founderOverview } from './founder.js'
+import { listPromotions, createPromotion, disablePromotion, validatePromotion, redeemPromotion, listRedemptions } from './promotions.js'
 
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
 const MAX_DRAFTS = 20
@@ -144,6 +145,20 @@ async function deleteR2Prefix(bucket, prefix) {
 
 export async function handleCustomer(request, env, url, account, path) {
   const method = request.method
+
+  if (path === '/founder/promotions' || path === '/founder/promotions/disable') {
+    if (!founderAllowed(env, account)) return fail('Not found.', 404)
+    if (method === 'GET' && path === '/founder/promotions') return json({ok:true, codes:await listPromotions(env), redemptions:await listRedemptions(env)})
+    if (method === 'POST') {
+      const body = await readBody(request)
+      try {
+        if (path.endsWith('/disable')) await disablePromotion(env, body.code)
+        else await createPromotion(env, account, body)
+      } catch (err) { return fail(err.message) }
+      return json({ok:true})
+    }
+    return fail('Not found.',404)
+  }
 
   if (path === '/founder/overview' && method === 'GET') {
     if (!founderAllowed(env, account)) return fail('Not found.', 404)
@@ -331,6 +346,17 @@ export async function handleCustomer(request, env, url, account, path) {
        )`,
     ).bind(event.id, event.id).run()
     return json({ ok: true })
+  }
+
+  if ((action === '/promo-check' || action === '/promo-redeem') && method === 'POST') {
+    if (!isOwner) return fail('Only the event owner can use a code.', 403)
+    if (!isDraft) return fail('This event is already live.', 409)
+    const body=await readBody(request)
+    try {
+      if (action === '/promo-check') return json({ok:true, promotion:await validatePromotion(env,account,event,body)})
+      await redeemPromotion(env,account,event,body)
+    } catch (err) { return fail(err.message, 409) }
+    return json({ok:true,event:await eventView(env,await findMemberEvent(env,event.slug,account.id),account)})
   }
 
   if (action === '/go-live' && method === 'POST') {
