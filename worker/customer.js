@@ -10,6 +10,8 @@ import { TIERS, PASS, PREVIEW_SHOTS, tierFor, passState, accountQuote, makeLive 
 import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
 import { founderAllowed, founderOverview } from './founder.js'
+import { founderEvents, founderEvent } from './founder-events.js'
+import { founderCustomers, founderCustomer } from './founder-customers.js'
 import { listPromotions, createPromotion, disablePromotion, validatePromotion, redeemPromotion, listRedemptions } from './promotions.js'
 
 const THEMES = new Set(['soft-film', 'after-dark', 'classic-editorial'])
@@ -158,6 +160,36 @@ export async function handleCustomer(request, env, url, account, path) {
       return json({ok:true})
     }
     return fail('Not found.',404)
+  }
+
+  if (path === '/founder/customers' || path === '/founder/customer') {
+    if (!founderAllowed(env, account) || method !== 'GET') return fail('Not found.', 404)
+    const founderUrl = new URL(request.url)
+    if (path === '/founder/customers') {
+      const result = await founderCustomers(env, founderUrl)
+      return result ? json({ok:true,...result}) : fail('Invalid page.',400)
+    }
+    const id = founderUrl.searchParams.get('id') || ''
+    if (!id || id.length > 128) return fail('Not found.',404)
+    const result = await founderCustomer(env,id)
+    return result ? json({ok:true,...result}) : fail('Not found.',404)
+  }
+
+  // Lightweight capability check; never grants access to other endpoints.
+  if (path === '/founder/events' || path === '/founder/event') {
+    if (!founderAllowed(env, account) || method !== 'GET') return fail('Not found.', 404)
+    if (path === '/founder/events') {
+      const result = await founderEvents(env, url)
+      return result ? json({ok:true,...result}) : fail('Invalid filters.',400)
+    }
+    const id = Number(url.searchParams.get('id'))
+    if (!Number.isSafeInteger(id) || id < 1) return fail('Not found.',404)
+    const event = await founderEvent(env,id)
+    return event ? json({ok:true,event}) : fail('Not found.',404)
+  }
+
+  if (path === '/founder/access' && method === 'GET') {
+    return json({ ok: true, founderAdmin: founderAllowed(env, account) })
   }
 
   if (path === '/founder/overview' && method === 'GET') {

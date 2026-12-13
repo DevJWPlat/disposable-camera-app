@@ -10,16 +10,16 @@ const route = useRoute()
 const founderAdmin = ref(false)
 
 watch(
-  () => account.value?.id,
-  async (id, previous, onCleanup) => {
+  () => account.value?.email,
+  async (email, previous, onCleanup) => {
     let cancelled = false
     onCleanup(() => { cancelled = true })
     founderAdmin.value = false
-    if (!id) return
+    if (!email) return
 
     try {
-      await apiRequest('/api/account/founder/overview?range=7')
-      if (!cancelled) founderAdmin.value = true
+      const result = await apiRequest('/api/account/founder/access')
+      if (!cancelled) founderAdmin.value = result.founderAdmin === true
     } catch {
       if (!cancelled) founderAdmin.value = false
     }
@@ -63,13 +63,13 @@ async function leave() {
         <img :src="logo" alt="Online Disposable Camera" />
       </a>
       <nav v-if="account" class="ac-header__nav" aria-label="Account navigation">
-        <RouterLink to="/" :class="{ 'is-active': !['account-new', 'account-founder'].includes(route.name) }">My events</RouterLink>
+        <RouterLink to="/" :class="{ 'is-active': route.name !== 'account-new' && !route.meta.founder }">My events</RouterLink>
         <RouterLink to="/events/new" :class="{ 'is-active': route.name === 'account-new' }">Create event</RouterLink>
         <RouterLink
           v-if="founderAdmin"
           to="/founder"
-          :class="{ 'is-active': route.name === 'account-founder' }"
-        >Founder</RouterLink>
+          :class="{ 'is-active': route.meta.founder === true }"
+        >Founder dashboard</RouterLink>
       </nav>
       <div v-if="account" class="ac-header__who">
         <span class="ac-header__email">{{ account.email }}</span>
