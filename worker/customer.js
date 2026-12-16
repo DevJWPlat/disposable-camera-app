@@ -10,6 +10,17 @@ import { TIERS, PASS, PREVIEW_SHOTS, tierFor, passState, accountQuote, makeLive 
 import { paymentsOn, eventCheckout, passCheckout, billingPortal, cancelEventCheckout } from './stripe.js'
 
 import { founderAllowed, founderOverview } from './founder.js'
+import { settingsPreview, settingsSnapshot } from './founder-settings.js'
+import { businessProfile, saveBusinessProfile } from './business-profile.js'
+import { eventDefaults, saveEventDefaults, standardDefaults } from './event-defaults.js'
+import { founderReports } from './founder-reports.js'
+import { founderStorage, storageSample, eventStorageSample, retentionHistory, extendRetention } from './founder-storage.js'
+import { reconcileStripe } from './founder-reconciliation.js'
+import { subscriptionDetail, grantBonus, founderSubscriptions } from './founder-subscriptions.js'
+import { founderAccess, permits, visibleOverview, visibleCustomers, visibleCustomerDetail, visibleEvents, visibleEvent } from './founder-access.js'
+import { listTeam, saveTeam } from './founder-team.js'
+import { listBenefits, saveBenefits, staffState, redeemStaff } from './staff-benefits.js'
+import { pendingInvite, acceptInvite, sendTeamInvite, listAudit } from './founder-invitations.js'
 import { founderEvents, founderEvent } from './founder-events.js'
 import { founderCustomers, founderCustomer } from './founder-customers.js'
 import { listPromotions, createPromotion, disablePromotion, validatePromotion, redeemPromotion, listRedemptions } from './promotions.js'
@@ -128,8 +139,8 @@ async function pricing(account, env) {
   const state = await passState(env, account)
   return {
     ok: true, tiers: TIERS,
-    pass: { ...state, periodKey: undefined, pence: PASS.pence, maxGuests: PASS.maxGuests, eventLimit: PASS.eventLimit },
-    paymentsOn: paymentsOn(env), previewShots: PREVIEW_SHOTS, founderAdmin: founderAllowed(env, account),
+    pass: { ...state, periodKey: undefined, pence: PASS.pence, maxGuests: PASS.maxGuests, eventLimit: state.eventLimit },
+    staff: await staffState(env,account), paymentsOn: paymentsOn(env), previewShots: PREVIEW_SHOTS, founderAdmin: founderAllowed(env, account),
   }
 }
 
@@ -147,14 +158,24 @@ async function deleteR2Prefix(bucket, prefix) {
 
 export async function handleCustomer(request, env, url, account, path) {
   const method = request.method
+  const access = path.startsWith('/founder/') ? await founderAccess(env, account) : null
 
   if (path === '/founder/promotions' || path === '/founder/promotions/disable') {
-    if (!founderAllowed(env, account)) return fail('Not found.', 404)
-    if (method === 'GET' && path === '/founder/promotions') return json({ok:true, codes:await listPromotions(env), redemptions:await listRedemptions(env)})
+    if (!permits(access, 'promotions')) return fail('Not found.', 404)
+    const creator = access.founderAdmin ? null : String(account.id)
+    if (method === 'GET' && path === '/founder/promotions') {
+      const codes = await listPromotions(env, creator)
+      let redemptions = await listRedemptions(env, creator)
+      if (!access.founderAdmin) redemptions = redemptions.map(({code,event_id,tier_guests,redeemed_at,email,title,slug})=>({code,event_id,tier_guests,redeemed_at,email:permits(access,'customers')?email:null,title:permits(access,'events')?title:null,slug:permits(access,'events')?slug:null}))
+      return json({ok:true,codes,redemptions})
+    }
     if (method === 'POST') {
+      if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+      const origin=request.headers.get('Origin')
+      if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
       const body = await readBody(request)
       try {
-        if (path.endsWith('/disable')) await disablePromotion(env, body.code)
+        if (path.endsWith('/disable')) await disablePromotion(env, body.code, creator, String(account.id))
         else await createPromotion(env, account, body)
       } catch (err) { return fail(err.message) }
       return json({ok:true})
@@ -163,42 +184,159 @@ export async function handleCustomer(request, env, url, account, path) {
   }
 
   if (path === '/founder/customers' || path === '/founder/customer') {
-    if (!founderAllowed(env, account) || method !== 'GET') return fail('Not found.', 404)
+    if (!permits(access, 'customers') || method !== 'GET') return fail('Not found.', 404)
     const founderUrl = new URL(request.url)
     if (path === '/founder/customers') {
       const result = await founderCustomers(env, founderUrl)
-      return result ? json({ok:true,...result}) : fail('Invalid page.',400)
+      return result ? json({ok:true,...visibleCustomers(result,access)}) : fail('Invalid page.',400)
     }
     const id = founderUrl.searchParams.get('id') || ''
     if (!id || id.length > 128) return fail('Not found.',404)
     const result = await founderCustomer(env,id)
-    return result ? json({ok:true,...result}) : fail('Not found.',404)
+    return result ? json({ok:true,...visibleCustomerDetail(result,access)}) : fail('Not found.',404)
   }
 
   // Lightweight capability check; never grants access to other endpoints.
   if (path === '/founder/events' || path === '/founder/event') {
-    if (!founderAllowed(env, account) || method !== 'GET') return fail('Not found.', 404)
+    if (!permits(access, 'events') || method !== 'GET') return fail('Not found.', 404)
     if (path === '/founder/events') {
-      const result = await founderEvents(env, url)
-      return result ? json({ok:true,...result}) : fail('Invalid filters.',400)
+      if (!permits(access,'revenue') && (url.searchParams.get('payment') || 'all') !== 'all') return fail('Not found.',404)
+      const result = await founderEvents(env, url, permits(access,'customers'))
+      return result ? json({ok:true,...visibleEvents(result,access)}) : fail('Invalid filters.',400)
     }
     const id = Number(url.searchParams.get('id'))
     if (!Number.isSafeInteger(id) || id < 1) return fail('Not found.',404)
     const event = await founderEvent(env,id)
-    return event ? json({ok:true,event}) : fail('Not found.',404)
+    return event ? json({ok:true,event:visibleEvent(event,access)}) : fail('Not found.',404)
   }
 
+  if (path === '/founder/team') {
+    if (!founderAllowed(env, account)) return fail('Not found.',404)
+    if (method === 'GET') return json({ok:true,team:await listTeam(env)})
+    if (method === 'POST') {
+      if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+      const origin=request.headers.get('Origin')
+      if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
+      try { await saveTeam(env,await readBody(request),account) } catch (err) { return fail(err.message) }
+      return json({ok:true})
+    }
+    return fail('Not found.',404)
+  }
+
+  if (path === '/founder/team/benefits') {
+    if (!founderAllowed(env,account)) return fail('Not found.',404)
+    if (method === 'GET') return json({ok:true,benefits:await listBenefits(env)})
+    if (method === 'POST') {
+      if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+      const origin=request.headers.get('Origin')
+      if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
+      try { await saveBenefits(env,account,await readBody(request)) } catch(err) { return fail(err.message) }
+      return json({ok:true})
+    }
+    return fail('Not found.',404)
+  }
+  if (path === '/founder/team/audit' && method === 'GET') {
+    if (!founderAllowed(env,account)) return fail('Not found.',404)
+    return json({ok:true,audit:await listAudit(env)})
+  }
+  if ((path === '/founder/team/invite' || path === '/founder/team/accept') && method === 'POST') {
+    if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+    const origin=request.headers.get('Origin')
+    if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
+    if (path.endsWith('/accept')) {
+      if (access.founderAdmin || !await acceptInvite(env,account)) return fail('No pending invitation.',409)
+      return json({ok:true})
+    }
+    if (!founderAllowed(env,account)) return fail('Not found.',404)
+    try { return json({ok:true,...await sendTeamInvite(env,account,await readBody(request))}) }
+    catch (err) { return fail(err.message) }
+  }
+  if (path === '/event-defaults' && method === 'GET') {
+    return json({ok:true,defaults:settingsPreview(env,url)?(await eventDefaults(env)).defaults:standardDefaults})
+  }
+  if (path === '/founder/settings/event-defaults') {
+    if (!founderAllowed(env,account) || !settingsPreview(env,url)) return fail('Not found.',404)
+    if(method==='GET') return json({ok:true,...await eventDefaults(env)})
+    if(method!=='POST') return fail('Not found.',404)
+    if(request.headers.get('Origin')!==url.origin) return fail('Invalid origin.',403)
+    if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+    try{return json({ok:true,...await saveEventDefaults(env,account,await readBody(request))})}catch{return fail('Could not save event defaults. Check your selections.',400)}
+  }
+  if (path === '/founder/settings/business') {
+    if (!founderAllowed(env,account) || !settingsPreview(env,url)) return fail('Not found.',404)
+    if(method==='GET') return json({ok:true,...await businessProfile(env)})
+    if(method!=='POST') return fail('Not found.',404)
+    if(request.headers.get('Origin')!==url.origin) return fail('Invalid origin.',403)
+    if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+    try { return json({ok:true,...await saveBusinessProfile(env,account,await readBody(request))}) }
+    catch(e){return fail('Could not save business information. Check all fields and try again.',400)}
+  }
+  if (path === '/founder/settings') {
+    if (method !== 'GET' || !founderAllowed(env,account) || !settingsPreview(env,url)) return fail('Not found.',404)
+    return json({ok:true,...settingsSnapshot(env)})
+  }
   if (path === '/founder/access' && method === 'GET') {
-    return json({ ok: true, founderAdmin: founderAllowed(env, account) })
+    return json({ ok: true, ...access, settingsPreview: access.founderAdmin && settingsPreview(env,url), invitationPending: !access.founderAdmin && await pendingInvite(env,account) })
   }
 
+  if (path === '/founder/subscriptions/reconcile') {
+    if (method !== 'GET' || !founderAllowed(env,account)) return fail('Not found.',404)
+    try { return json({ok:true,...await reconcileStripe(env,url)}) }
+    catch(e) { return fail(e.message,502) }
+  }
+  if (path === '/founder/subscriptions/detail') {
+    if (!permits(access,'subscriptions')) return fail('Not found.',404)
+    const id=url.searchParams.get('id')||''
+    if (method === 'POST') {
+      if (!founderAllowed(env,account)) return fail('Not found.',404)
+      if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+      const origin=request.headers.get('Origin')
+      if (origin && origin!==new URL(request.url).origin) return fail('Invalid origin.',403)
+      try { await grantBonus(env,account,id,await readBody(request)) } catch(e) { return fail(e.message) }
+    } else if (method !== 'GET') return fail('Not found.',404)
+    const detail=await subscriptionDetail(env,id)
+    return detail?json({ok:true,...detail,canGrant:founderAllowed(env,account)}):fail('Not found.',404)
+  }
+  if (path === '/founder/subscriptions') {
+    if (method !== 'GET' || !permits(access,'subscriptions')) return fail('Not found.',404)
+    const result=await founderSubscriptions(env,url,permits(access,'revenue'))
+    return result ? json({ok:true,...result}) : fail('Invalid filters.',400)
+  }
+  if (path === '/founder/storage/event-sample' && method === 'GET') {
+    if (!permits(access,'storage')) return fail('Not found.',404)
+    const result=await eventStorageSample(env,url)
+    return result?json({ok:true,...result}):fail('Invalid event.',400)
+  }
+  if (path === '/founder/storage/history' && method === 'GET') {
+    if (!founderAllowed(env,account)) return fail('Not found.',404)
+    return json({ok:true,history:await retentionHistory(env,url)})
+  }
+  if (path === '/founder/storage/extend' && method === 'POST') {
+    if (!founderAllowed(env,account)) return fail('Not found.',404)
+    if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+    const origin=request.headers.get('Origin')
+    if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
+    try { return json({ok:true,...await extendRetention(env,account,await readBody(request))}) }
+    catch(err) { return fail(err.message) }
+  }
+  if (path === '/founder/storage' || path === '/founder/storage/sample') {
+    if (method !== 'GET' || !permits(access,'storage')) return fail('Not found.',404)
+    const result=path.endsWith('/sample')?await storageSample(env,url):await founderStorage(env,url)
+    return result?json({ok:true,...result,canExtend:founderAllowed(env,account)&&env.STORAGE_DELETION!=='on',canManage:founderAllowed(env,account)}):fail('Invalid filters.',400)
+  }
+  if (path === '/founder/reports') {
+    if (method !== 'GET' || !permits(access,'reports')) return fail('Not found.',404)
+    const result=await founderReports(env,url,permits(access,'revenue'))
+    return result?json({ok:true,...result}):fail('Invalid reporting period.',400)
+  }
   if (path === '/founder/overview' && method === 'GET') {
-    if (!founderAllowed(env, account)) return fail('Not found.', 404)
+    if (!permits(access, 'overview')) return fail('Not found.', 404)
     const range = url.searchParams.get('range') || '30'
     if (!['7', '30', 'all'].includes(range)) return fail('Invalid date range.')
-    return json({ ok: true, overview: await founderOverview(env, range) })
+    return json({ ok: true, overview: visibleOverview(await founderOverview(env, range),access) })
   }
 
+  if (path === '/staff-benefits' && method === 'GET') return json({ok:true,staff:await staffState(env,account)})
   if (path === '/pricing' && method === 'GET') return json(await pricing(account, env))
 
   if (path === '/pass/checkout' && method === 'POST') {
@@ -391,6 +529,14 @@ export async function handleCustomer(request, env, url, account, path) {
     return json({ok:true,event:await eventView(env,await findMemberEvent(env,event.slug,account.id),account)})
   }
 
+  if (action === '/staff-redeem' && method === 'POST') {
+    if (!isOwner || !isDraft) return fail('Only the draft owner can activate this event.',403)
+    if (!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json')) return fail('JSON required.',415)
+    const origin=request.headers.get('Origin')
+    if (origin && origin !== new URL(request.url).origin) return fail('Invalid origin.',403)
+    try { await redeemStaff(env,account,event,await readBody(request)) } catch(err) { return fail('Staff benefit unavailable. Check your allowance, guest package and outstanding checkout.',409) }
+    return json({ok:true,event:await eventView(env,await findMemberEvent(env,event.slug,account.id),account)})
+  }
   if (action === '/go-live' && method === 'POST') {
     if (!isOwner) return fail('Only the event’s owner can put it live.', 403)
     if (!isDraft) return fail('This event is already live.')

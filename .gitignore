@@ -43,3 +43,7 @@ __screenshots__/
 -d
 .patch-backups/
 .dev.vars
+
+# Local patch backups
+*.bak
+*.bak-*

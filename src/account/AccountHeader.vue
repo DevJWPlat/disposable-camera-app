@@ -8,20 +8,22 @@ import { account, signOut } from './useAccount.js'
 const router = useRouter()
 const route = useRoute()
 const founderAdmin = ref(false)
+const managementAccess = ref(false)
 
 watch(
-  () => account.value?.email,
-  async (email, previous, onCleanup) => {
+  () => [account.value?.email, route.fullPath],
+  async ([email], previous, onCleanup) => {
     let cancelled = false
     onCleanup(() => { cancelled = true })
     founderAdmin.value = false
+    managementAccess.value = false
     if (!email) return
 
     try {
       const result = await apiRequest('/api/account/founder/access')
-      if (!cancelled) founderAdmin.value = result.founderAdmin === true
+      if (!cancelled) { founderAdmin.value = result.founderAdmin === true; managementAccess.value = result.canAccess === true || result.invitationPending === true }
     } catch {
-      if (!cancelled) founderAdmin.value = false
+      if (!cancelled) { founderAdmin.value = false; managementAccess.value = false }
     }
   },
   { immediate: true }
@@ -66,10 +68,10 @@ async function leave() {
         <RouterLink to="/" :class="{ 'is-active': route.name !== 'account-new' && !route.meta.founder }">My events</RouterLink>
         <RouterLink to="/events/new" :class="{ 'is-active': route.name === 'account-new' }">Create event</RouterLink>
         <RouterLink
-          v-if="founderAdmin"
+          v-if="managementAccess"
           to="/founder"
           :class="{ 'is-active': route.meta.founder === true }"
-        >Founder dashboard</RouterLink>
+        >{{ founderAdmin ? 'Founder dashboard' : 'Team dashboard' }}</RouterLink>
       </nav>
       <div v-if="account" class="ac-header__who">
         <span class="ac-header__email">{{ account.email }}</span>

@@ -645,3 +645,19 @@ small.ac-error, span.ac-error { font-weight: 600; }
     animation: none;
   }
 }
+
+/* ODC mobile polish: scroll navigation, not the page. */
+.ac-header__nav { min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.ac-header__nav::-webkit-scrollbar { display: none; }
+.ac-header__nav a { flex-shrink: 0; }
+@media (max-width: 620px) {
+  .ac-header__row { min-width: 0; }
+  .ac-header__nav { flex: 0 1 100%; box-sizing: border-box; justify-content: flex-start; }
+  .ac-header__nav a { flex: 1 0 auto; }
+  .ac .bd-cal { box-sizing: border-box; max-width: 100%; }
+  .ac .bd-cal__grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .ac .bd-cal__day { min-width: 0; padding: 0; }
+}
+.ac .bd-cal__day:disabled, .ac .bd-cal__day:disabled:hover {
+  color: #aaa7a2; background: transparent; box-shadow: none; cursor: not-allowed;
+}

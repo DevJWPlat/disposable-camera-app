@@ -68,12 +68,18 @@ export function normaliseEmail(value) {
 // event sites. Anything else is dropped, so the link can't send people away.
 export function safeNext(value, env) {
   const next = String(value || '').trim()
-  if (!next) return ''
-  if (next.startsWith('/') && !next.startsWith('//')) return next.slice(0, 300)
+  if (!next || next.length > 300 || /[\x00-\x20\x7f\\]/.test(next)) return ''
   try {
+    if (next.startsWith('/')) {
+      if (next.startsWith('//') || /^\/(?:%2f|%5c)/i.test(next)) return ''
+      const base = 'https://redirect.invalid'
+      const url = new URL(next, base)
+      if (url.origin !== base || url.pathname.startsWith('//') || /^\/(?:%2f|%5c)/i.test(url.pathname)) return ''
+      return url.pathname + url.search + url.hash
+    }
     const url = new URL(next)
     const domain = appDomain(env)
-    if (url.protocol === 'https:' && domain && url.hostname.endsWith(`.${domain}`)) return url.toString().slice(0, 300)
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port && domain && url.hostname.endsWith(`.${domain}`) && url.href.length <= 300) return url.href
   } catch {
     return ''
   }
@@ -83,7 +89,7 @@ export function safeNext(value, env) {
 function cookieDomain(request, env) {
   const host = new URL(request.url).hostname
   const domain = appDomain(env)
-  if (isLocal(host) || !domain || !host.endsWith(domain)) return ''
+  if (isLocal(host) || !domain || !(host === domain || host.endsWith(`.${domain}`))) return ''
   return `; Domain=.${domain}`
 }
 
@@ -100,7 +106,7 @@ function sameOrigin(request) {
   const origin = request.headers.get('Origin')
   if (!origin) return true
   try {
-    return new URL(origin).host === new URL(request.url).host
+    return new URL(origin).origin === new URL(request.url).origin
   } catch {
     return false
   }
@@ -283,7 +289,7 @@ export async function handleAccount(request, env, url) {
     ).run()
 
     return json(
-      { ok: true, account: { email: account.email, name: account.name || '' }, isNew, next: row.next_url || '' },
+      { ok: true, account: { email: account.email, name: account.name || '' }, isNew, next: safeNext(row.next_url, env) },
       200,
       { 'Set-Cookie': sessionCookie(request, env, sessionToken) },
     )

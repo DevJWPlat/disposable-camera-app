@@ -6,6 +6,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 const props = defineProps({
   modelValue: { type: String, default: '' },
   withTime: { type: Boolean, default: false },
+  minDate: { type: String, default: '' },
+  preventPast: { type: Boolean, default: false },
   placeholder: { type: String, default: 'Choose a date' },
 })
 const emit = defineEmits(['update:modelValue'])
@@ -65,17 +67,33 @@ const weeks = computed(() => {
 
 const times = Array.from({ length: 96 }, (_, i) => `${pad(Math.floor(i / 4))}:${pad((i % 4) * 15)}`)
 
+const effectiveMin = computed(() => {
+  const supplied = String(props.minDate || '').slice(0, 10)
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(supplied) ? supplied : ''
+  const today = props.preventPast ? ymd(new Date()) : ''
+  return valid > today ? valid : today
+})
+const previousDisabled = computed(() => {
+  const previousEnd = ymd(new Date(viewYear.value, viewMonth.value, 0, 12))
+  return Boolean(effectiveMin.value && previousEnd < effectiveMin.value)
+})
 function shift(months) {
+  if (months < 0 && previousDisabled.value) return
   const d = new Date(viewYear.value, viewMonth.value + months, 1)
   viewYear.value = d.getFullYear()
   viewMonth.value = d.getMonth()
 }
+function isDisabled(key) {
+  return Boolean(effectiveMin.value && key < effectiveMin.value)
+}
 function pick(key) {
+  if (isDisabled(key)) return
   emit('update:modelValue', props.withTime ? `${key}T${timePart.value}` : key)
   if (!props.withTime) open.value = false
 }
 function pickTime(value) {
   const date = datePart.value || ymd(new Date())
+  if (isDisabled(date)) return
   emit('update:modelValue', `${date}T${value}`)
 }
 
@@ -104,7 +122,7 @@ onBeforeUnmount(() => {
 
     <div v-if="open" class="bd-cal" role="dialog" aria-label="Choose a date">
       <div class="bd-cal__head">
-        <button type="button" class="bd-cal__nav" aria-label="Previous month" @click="shift(-1)">‹</button>
+        <button type="button" class="bd-cal__nav" aria-label="Previous month" :disabled="previousDisabled" @click="shift(-1)">‹</button>
         <strong>{{ MONTHS[viewMonth] }} {{ viewYear }}</strong>
         <button type="button" class="bd-cal__nav" aria-label="Next month" @click="shift(1)">›</button>
       </div>
@@ -116,7 +134,8 @@ onBeforeUnmount(() => {
             :key="cell.key"
             type="button"
             class="bd-cal__day"
-            :class="{ 'bd-cal__day--out': !cell.inMonth, 'bd-cal__day--today': cell.today, 'bd-cal__day--on': cell.selected }"
+            :class="{ 'bd-cal__day--out': !cell.inMonth, 'bd-cal__day--today': cell.today, 'bd-cal__day--on': cell.selected && !isDisabled(cell.key) }"
+            :disabled="isDisabled(cell.key)"
             @click="pick(cell.key)"
           >{{ cell.day }}</button>
         </template>
@@ -133,3 +152,22 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.bd-cal .bd-cal__day:disabled,
+.bd-cal .bd-cal__day:disabled:hover,
+.bd-cal .bd-cal__nav:disabled {
+  color: #aaa !important;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+@media (max-width: 600px) {
+  .bd-date { min-width: 0; max-width: 100%; }
+  .bd-cal { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+  .bd-cal__grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .bd-cal__day { min-width: 0; }
+}
+</style>

@@ -15,9 +15,9 @@ const error = ref('')
 const cash = n => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(Number(n || 0) / 100)
 const num = n => Number(n || 0).toLocaleString('en-GB')
 const periodCards = computed(() => data.value ? [
-  ['Gross checkout payments', cash(data.value.payments.gross)],
+  ...(data.value.payments ? [['Gross checkout payments', cash(data.value.payments.gross)]] : []),
   ['New non-founder accounts', num(data.value.customers.recent)],
-  ['Paid event checkouts', num(data.value.payments.paid_events)],
+  ...(data.value.payments ? [['Paid event checkouts', num(data.value.payments.paid_events)]] : []),
 ] : [])
 const totalCards = computed(() => data.value ? [
   ['Registered non-founder accounts', num(data.value.customers.total)],
@@ -48,7 +48,7 @@ onMounted(load)
     <template v-if="data && !busy">
       <h3>Selected period</h3><div class="fd-grid"><div v-for="item in periodCards" :key="item[0]" class="fd-stat"><span>{{ item[0] }}</span><strong>{{ item[1] }}</strong></div></div>
       <h3>Current platform totals</h3><div class="fd-grid"><div v-for="item in totalCards" :key="item[0]" class="fd-stat"><span>{{ item[0] }}</span><strong>{{ item[1] }}</strong></div></div>
-      <p class="fd-note">Revenue includes recorded live Stripe checkout payments only, before fees and refunds. Subscription renewals are not yet included. {{ num(data.payments.test_payments) }} sandbox payment(s) excluded in this period. Camera and photo totals include existing bespoke and demo events. Account and subscription totals reflect database records, not independently verified Stripe status.</p>
+      <p class="fd-note"><template v-if="data.payments">Revenue includes recorded live Stripe checkout payments only, before fees and refunds. Subscription renewals are not yet included. {{ num(data.payments.test_payments) }} sandbox payment(s) excluded in this period. </template> Camera and photo totals include existing bespoke and demo events. Account and subscription totals reflect database records, not independently verified Stripe status.</p>
     </template>
   </section>
 </template>

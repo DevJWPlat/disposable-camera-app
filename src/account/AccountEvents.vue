@@ -5,6 +5,7 @@ import { longDate } from '@/composables/eventFormat.js'
 import { themeLabel } from '@/builder/themeFields.js'
 import AccountHeader from './AccountHeader.vue'
 import PassCard from './PassCard.vue'
+import StaffPass from './StaffPass.vue'
 import { account, pricing, loadPricing, waitUntil, clearQuery } from './useAccount.js'
 import { useRoute } from 'vue-router'
 import './account.css'
@@ -79,6 +80,7 @@ onMounted(async () => {
       </div>
 
 
+      <StaffPass />
       <p v-if="passArriving" class="ac-banner" role="status">Thanks for getting the yearly pass. Setting it up…</p>
       <p v-if="loading" class="ac-lead">Loading your events…</p>
       <p v-else-if="error" class="ac-error" role="alert">{{ error }}</p>

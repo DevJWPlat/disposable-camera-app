@@ -19,6 +19,9 @@ const form = reactive({ theme: '', title: '', eventDate: '', slug: '', tierGuest
 const slugTouched = ref(false)
 const slugState = reactive({ checking: false, available: null, reason: '' })
 const busy = ref(false)
+const defaultsReady=ref(false)
+const galleryDefaults=ref({unlockDays:1,unlockTime:'09:00'})
+const defaultsError=ref('')
 const error = ref('')
 
 watch(() => form.title, (title) => {
@@ -55,9 +58,10 @@ function onSlugInput(e) {
 const selectedTheme = computed(() => THEME_CHOICES.find((t) => t.key === form.theme))
 const selectedQuote = computed(() => quoteFor(form.tierGuests))
 const pastDate = computed(() => form.eventDate && form.eventDate < todayLocal())
-const ready = computed(() => form.theme && form.title.trim() && form.eventDate && !pastDate.value && form.slug && slugState.available === true && form.tierGuests)
+const ready = computed(() => defaultsReady.value && form.theme && form.title.trim() && form.eventDate && !pastDate.value && form.slug && slugState.available === true && form.tierGuests)
 
 async function create() {
+  if(!defaultsReady.value)return
   error.value = ''
   if (!form.theme) return (error.value = 'Choose a design first.')
   if (!form.title.trim()) return (error.value = 'Give your event a name.')
@@ -72,7 +76,7 @@ async function create() {
         ...form,
         title: form.title.trim(),
         // The gallery opens at 9am the morning after. They can change it next.
-        galleryUnlockAt: localInputToIso(`${addDays(form.eventDate, 1)}T09:00`),
+        galleryUnlockAt: localInputToIso(`${addDays(form.eventDate, galleryDefaults.value.unlockDays)}T${galleryDefaults.value.unlockTime}`),
       }),
     })
     router.replace(`/events/${data.event.slug}`)
@@ -88,7 +92,16 @@ const fromLink = { theme: String(route.query.theme || ''), guests: Number(route.
 if (THEME_CHOICES.some((t) => t.key === fromLink.theme)) form.theme = fromLink.theme
 if ([25, 50, 100, 175, 250].includes(fromLink.guests)) form.tierGuests = fromLink.guests
 
-onMounted(() => loadPricing().catch(() => {}))
+onMounted(async()=>{
+ loadPricing().catch(()=>{})
+ try{
+  const {defaults:d}=await apiRequest('/api/account/event-defaults')
+  if(!form.theme&&!THEME_CHOICES.some(t=>t.key===fromLink.theme))form.theme=d.theme
+  if(form.tierGuests===50&&![25,50,100,175,250].includes(fromLink.guests))form.tierGuests=d.tierGuests
+  galleryDefaults.value={unlockDays:d.unlockDays,unlockTime:d.unlockTime}
+ }catch{defaultsError.value='Could not load event preferences. Standard defaults will be used.'}
+ finally{defaultsReady.value=true}
+})
 </script>
 
 <template>
@@ -97,7 +110,7 @@ onMounted(() => loadPricing().catch(() => {}))
 
     <main class="ac-wrap ac-page ac-page--form ac-create">
       <RouterLink class="ac-back" to="/"><span aria-hidden="true">←</span> Your events</RouterLink>
-      <p class="ac-kicker">NEW EVENT</p>
+      <p class="ac-kicker">NEW EVENT</p><p v-if="!defaultsReady" class="ac-small" role="status">Loading event preferences…</p><p v-if="defaultsError" class="ac-note">{{defaultsError}}</p>
       <h1 class="ac-h1">Create your event</h1>
       <p class="ac-lead">It takes a minute. You can try the camera yourself before you pay&nbsp;anything.</p>
 
@@ -149,7 +162,7 @@ onMounted(() => loadPricing().catch(() => {}))
             </label>
             <div class="ac-field">
               <span>DATE</span>
-              <BdDateField v-model="form.eventDate" placeholder="Choose the date" />
+              <BdDateField v-model="form.eventDate" prevent-past :min-date="todayLocal()" placeholder="Choose the date" />
               <p v-if="pastDate" class="ac-error">That date is in the past.</p>
             </div>
             <label class="ac-field">

@@ -3,6 +3,11 @@ import { loadAccount } from './useAccount.js'
 // Pages at app.<domain>. Pages marked auth need a signed-in account.
 export const accountRoutes = [
   { path: '/founder/events', name: 'account-founder-events', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'events' } },
+  { path: '/founder/team', name: 'account-founder-team', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'team' } },
+  { path: '/founder/subscriptions', name: 'account-founder-subscriptions', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'subscriptions' } },
+  { path: '/founder/storage', name: 'account-founder-storage', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'storage' } },
+  { path: '/founder/reports', name: 'account-founder-reports', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'reports' } },
+  { path: '/founder/settings', name: 'account-founder-settings', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'settings' } },
   { path: '/founder', name: 'account-founder', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true } },
   { path: '/founder/customers', name: 'account-founder-customers', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'customers' } },
   { path: '/founder/promotions', name: 'account-founder-promotions', component: () => import('./FounderDashboard.vue'), meta: { auth: true, founder: true, founderSection: 'promotions' } },

@@ -29,6 +29,8 @@
   },
   "vars": {
     "STRIPE_MODE": "live",
+    "FOUNDER_ADMIN_EMAILS": "jonny.whittle@sky.com",
+    "STAFF_ACCESS_ENABLED": "false",
     "APP_DOMAIN": "onlinedisposablecamera.co.uk",
     "ADMIN_COOKIE_NAME": "odc_admin",
     // Storage job: "on" deletes expired events; anything else only reports.

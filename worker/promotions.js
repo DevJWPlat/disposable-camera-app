@@ -1,7 +1,7 @@
-export async function listPromotions(env) {
+export async function listPromotions(env, creator = null) {
   const result = await env.DB.prepare(`SELECT p.code,p.max_guests,p.max_uses,p.email,p.expires_at,p.disabled,p.created_at,
     (SELECT COUNT(*) FROM promo_redemptions r WHERE r.code=p.code) AS used
-    FROM promo_codes p ORDER BY p.created_at DESC, p.code LIMIT 200`).all()
+    FROM promo_codes p WHERE (? IS NULL OR p.created_by=?) ORDER BY p.created_at DESC, p.code LIMIT 200`).bind(creator,creator).all()
   return result.results
 }
 export async function createPromotion(env, account, body) {
@@ -24,8 +24,9 @@ export async function createPromotion(env, account, body) {
     VALUES(?,?,?,?,?,?,?) ON CONFLICT(code) DO NOTHING`).bind(code,guests,uses,email,expiresAt,String(account.id),new Date().toISOString()).run()
   if (!result.meta.changes) throw new Error('That code already exists.')
 }
-export async function disablePromotion(env, code) {
-  await env.DB.prepare('UPDATE promo_codes SET disabled=1 WHERE code=?').bind(String(code || '').trim().toUpperCase()).run()
+export async function disablePromotion(env, code, creator = null, actor = null) {
+  const result=await env.DB.prepare('UPDATE promo_codes SET disabled=1,disabled_by=? WHERE code=? AND (? IS NULL OR created_by=?)').bind(actor,String(code || '').trim().toUpperCase(),creator,creator).run()
+  if (creator !== null && !result.meta.changes) throw new Error('Code not available.')
 }
 
 // A validation result is informational only; the INSERT trigger rechecks everything.
@@ -65,9 +66,9 @@ export async function redeemPromotion(env,account,event,body) {
     SELECT e.id,p.code,a.id,strftime('%Y-%m-%dT%H:%M:%fZ','now'),e.tier_guests ${eligible}`).bind(...args).run()
   if (!result.meta.changes) throw new Error('This code is no longer available. Check your event before trying again.')
 }
-export async function listRedemptions(env) {
+export async function listRedemptions(env, creator = null) {
   const result=await env.DB.prepare(`SELECT r.code,r.event_id,r.tier_guests,r.redeemed_at,
-    a.email,e.title,e.slug FROM promo_redemptions r LEFT JOIN accounts a ON a.id=r.account_id
-    LEFT JOIN events e ON e.id=r.event_id ORDER BY r.redeemed_at DESC LIMIT 200`).all()
+    a.email,e.title,e.slug FROM promo_redemptions r JOIN promo_codes p ON p.code=r.code LEFT JOIN accounts a ON a.id=r.account_id
+    LEFT JOIN events e ON e.id=r.event_id WHERE (? IS NULL OR p.created_by=?) ORDER BY r.redeemed_at DESC LIMIT 200`).bind(creator,creator).all()
   return result.results
 }

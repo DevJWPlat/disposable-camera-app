@@ -1,4 +1,6 @@
 <script setup>
+import PosterStudio from "./PosterStudio.vue"
+import QrStudio from "./QrStudio.vue"
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiRequest } from '@/composables/api.js'
@@ -28,6 +30,12 @@ const localPreviewPath = computed(() => event.value ? `/__dev/account-preview/${
 function openPreview() { previewOpen.value = true; previewDialog.value?.showModal() }
 function closePreview() { previewDialog.value?.close() }
 const uploads = reactive({})
+function eventMinimumDate() {
+  const now = new Date()
+  const pad = n => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
 const form = reactive({ theme: '', title: '', eventDate: '', galleryUnlockLocal: '', tierGuests: 50, settings: {} })
 
 const themeName = () => (event.value?.bespoke ? 'Custom design' : themeLabel(form.theme))
@@ -250,6 +258,24 @@ async function cancelCheckout() {
 
 const payBusy = ref(false)
 const payMessage = ref('')
+const staffBenefit = ref(null)
+const staffBusy = ref(false)
+const staffError = ref('')
+async function refreshStaff(){try{staffBenefit.value=(await apiRequest('/api/account/staff-benefits')).staff}catch{staffBenefit.value=null}}
+onMounted(refreshStaff)
+const staffEligible=computed(()=>!!staffBenefit.value && (staffBenefit.value.unlimited || staffBenefit.value.remaining>0) && Number(form.tierGuests)<=staffBenefit.value.maxGuests && [25,50,100,175,250].includes(Number(form.tierGuests)))
+async function activateStaff(){
+ if(staffBusy.value||payBusy.value||cancelBusy.value||promoBusy.value||promoApplied.value||!isOwner.value||!isDraft.value||!staffEligible.value||event.value.checkoutPending)return
+ staffBusy.value=true;staffError.value=''
+ const slug=event.value.slug, guests=Number(form.tierGuests)
+ try{
+  await saveNow()
+  if(saveState.value!=='saved'||lastSaved!==JSON.stringify(payload())||!isDraft.value||event.value.slug!==slug||Number(form.tierGuests)!==guests)throw new Error('Save current event details first.')
+  const data=await apiRequest(`/api/account/events/${slug}/staff-redeem`,{method:'POST',body:JSON.stringify({guests})})
+  loadEvent(data.event);lastSaved=JSON.stringify(payload());previewKey.value++;justWentLive.value=true
+  await refreshStaff();await loadPricing({force:true}).catch(()=>{})
+ }catch(e){staffError.value=e.message;await refreshStaff()}finally{staffBusy.value=false}
+}
 const promoCode = ref('')
 const promoBusy = ref(false)
 const promoMessage = ref('')
@@ -262,7 +288,7 @@ watch(() => [promoCode.value, form.tierGuests, event.value?.slug], () => {
   promoMessage.value = ''
 })
 async function promoAction(redeem = false) {
-  if (payBusy.value || cancelBusy.value || promoBusy.value || !isDraft.value || !isOwner.value) return
+  if (staffBusy.value || payBusy.value || cancelBusy.value || promoBusy.value || !isDraft.value || !isOwner.value) return
   if (redeem && !promoApplied.value) return
   promoBusy.value = true
   promoMessage.value = ''
@@ -293,7 +319,7 @@ async function promoAction(redeem = false) {
 }
 function removePromo() { promoCode.value = ''; promoResult.value = null; promoMessage.value = '' }
 async function goLive() {
-  if (promoBusy.value || promoApplied.value || payBusy.value || cancelBusy.value) return
+  if (staffBusy.value || promoBusy.value || promoApplied.value || payBusy.value || cancelBusy.value) return
   if (payBusy.value || cancelBusy.value) return
   payBusy.value = true
   payMessage.value = ''
@@ -472,6 +498,24 @@ onMounted(async () => {
               </p>
             </section>
 
+            <div v-if="activeTab === 'share'">
+              <p v-if="localEditor" class="ac-note">
+                Local QR preview only. This sample code does not open a real event.
+              </p>
+              <QrStudio
+                :url="localEditor ? 'https://example.invalid/' : cameraUrl"
+                :title="event.title"
+              />
+              <PosterStudio
+                :url="cameraUrl"
+                :title="event.title"
+                :date="event.eventDate"
+                :theme="event.theme"
+                :local-preview="localEditor"
+              />
+
+            </div>
+
             <section v-show="activeTab === 'design'" class="ac-card ac-section">
               <h2 class="ac-h3">Personalise your design</h2>
               <p class="ac-small ac-small--tight">Choose a theme and make it your own. The preview updates after saving.</p>
@@ -545,7 +589,7 @@ onMounted(async () => {
                 <div class="ac-fields ac-fields--2">
                   <div class="ac-field">
                     <span>DATE</span>
-                    <BdDateField v-model="form.eventDate" />
+                    <BdDateField v-model="form.eventDate" :min-date="eventMinimumDate()" />
                   </div>
 
                 </div>
@@ -594,7 +638,7 @@ onMounted(async () => {
                   </div>
                   <p v-if="!promoApplied" class="ac-golive__price">
                     <template v-if="quote.includedInPass"><strong>£0</strong><span>with your pass</span></template>
-                    <template v-else><strong>{{ money(quote.payPence) }}</strong><span>{{ quote.payPence < quote.fullPence ? 'with your pass' : 'one-off' }}</span></template>
+                    <template v-else><strong>{{ money(quote.payPence) }}</strong><span>{{ quote.staffDiscountPercent ? `${quote.staffDiscountPercent}% staff discount` : quote.payPence < quote.fullPence ? 'with your pass' : 'one-off' }}</span></template>
                   </p>
                 </div>
                 <ul class="ac-purchase-features">
@@ -605,19 +649,33 @@ onMounted(async () => {
                   <li>Three months of photo storage</li>
                 </ul>
                 </div>
+                <div v-if="staffEligible && !promoApplied && !quote.includedInPass" class="odc-promo-entry">
+                  <strong>Covered by your Staff Pass · £0.00</strong>
+                  <p class="ac-small">{{staffBenefit.unlimited?'Unlimited complimentary events':staffBenefit.remaining+' complimentary events remaining'}}. No payment details required.</p>
+                  <button type="button" class="ac-btn ac-btn--primary ac-btn--block" :disabled="staffBusy || payBusy || cancelBusy || promoBusy || event.checkoutPending" @click="activateStaff">{{staffBusy?'Activating…':'Activate using Staff Pass'}}</button>
+                  <p v-if="event.checkoutPending" class="ac-small">Cancel your outstanding checkout first.</p>
+                </div>
+                <div v-if="staffBenefit && !staffEligible && !promoApplied && !quote.includedInPass" class="odc-promo-entry">
+                  <strong>Your Staff Pass</strong>
+                  <p class="ac-small" v-if="!staffBenefit.unlimited && staffBenefit.remaining===0">You have used all your complimentary events for this allowance year.</p>
+                  <p class="ac-small" v-else>Your complimentary allowance covers up to {{staffBenefit.maxGuests}} guests. This package is for {{quote.guests}} guests.</p>
+                  <p v-if="quote.staffDiscountPercent" class="ac-small">{{quote.staffDiscountPercent}}% staff discount applied. You save {{money(quote.fullPence-quote.payPence)}}.</p>
+                  <p v-else-if="staffBenefit.discountPercent && quote.payPence < quote.fullPence" class="ac-small">Your yearly pass price applies instead of a staff discount.</p>
+                </div>
+                <p v-if="staffError" class="ac-error" role="alert">{{staffError}}</p>
                 <div class="odc-promo-entry">
                   <label class="odc-field"><span class="odc-field__label">Have a promotional code?</span>
-                    <input class="odc-input" v-model.trim="promoCode" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Enter your code" :disabled="promoBusy || payBusy || cancelBusy" />
+                    <input class="odc-input" v-model.trim="promoCode" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Enter your code" :disabled="staffBusy || promoBusy || payBusy || cancelBusy" />
                   </label>
                   <div class="odc-promo-actions">
-                    <button v-if="!promoApplied" type="button" class="ac-btn ac-btn--ghost" :disabled="promoBusy || payBusy || cancelBusy || !promoCode" @click="promoAction(false)">{{ promoBusy ? 'Checking…' : 'Apply code' }}</button>
-                    <button v-else type="button" class="ac-btn ac-btn--ghost" :disabled="promoBusy || payBusy || cancelBusy" @click="removePromo">Remove code</button>
+                    <button v-if="!promoApplied" type="button" class="ac-btn ac-btn--ghost" :disabled="staffBusy || promoBusy || payBusy || cancelBusy || !promoCode" @click="promoAction(false)">{{ promoBusy ? 'Checking…' : 'Apply code' }}</button>
+                    <button v-else type="button" class="ac-btn ac-btn--ghost" :disabled="staffBusy || promoBusy || payBusy || cancelBusy" @click="removePromo">Remove code</button>
                   </div>
                   <p v-if="promoMessage" class="ac-error" role="alert">{{ promoMessage }}</p>
                   <div v-if="promoApplied" class="odc-promo-success" role="status"><strong>Code applied · £0.00</strong><p>Your selected package is covered. No card or annual pass credit needed.</p></div>
-                  <button v-if="promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="promoBusy || payBusy || cancelBusy" @click="promoAction(true)">{{ promoBusy ? 'Activating…' : 'Activate free event' }}</button>
+                  <button v-if="promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="staffBusy || promoBusy || payBusy || cancelBusy" @click="promoAction(true)">{{ promoBusy ? 'Activating…' : 'Activate free event' }}</button>
                 </div>
-                <button v-if="!promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="payBusy || cancelBusy || promoBusy" @click="goLive">
+                <button v-if="!promoApplied" class="ac-btn ac-btn--primary ac-btn--block" type="button" :disabled="staffBusy || payBusy || cancelBusy || promoBusy" @click="goLive">
                   {{ payBusy ? 'One moment…' : quote.includedInPass ? 'Go live' : `Continue to checkout · ${money(quote.payPence)}` }}
                 </button>
                 <div v-if="event.checkoutPending" class="ac-checkout-pending">

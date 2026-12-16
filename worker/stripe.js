@@ -8,7 +8,7 @@
 // Secrets: STRIPE_SECRET_KEY (sk_test_... or sk_live_...) and
 // STRIPE_WEBHOOK_SECRET (whsec_..., from the webhook endpoint in Stripe).
 
-import { PASS, TIERS, makeLive, tierFor, passState, accountQuote } from './pricing.js'
+import { PASS, TIERS, makeLive, tierFor, passState, accountQuote, staffDiscountSQL } from './pricing.js'
 
 const API = 'https://api.stripe.com/v1'
 const SIGNATURE_TOLERANCE_SECONDS = 300
@@ -111,13 +111,16 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
   const tier = Number(params.metadata?.tier_guests || 0)
   const tierPrices = TIERS.map(t => `WHEN ${t.guests} THEN ${t.pence}`).join(' ')
   const covered = tierFor(PASS.maxGuests).pence
-  const discounted = `a.active=1 AND a.period_key IS NOT NULL AND a.used<${PASS.eventLimit}`
+  const discounted = `a.active=1 AND a.period_key IS NOT NULL AND a.used<a.event_limit`
+  const fullPrice = `CASE e.tier_guests ${tierPrices} END`
+  const staffPercent = staffDiscountSQL(env, 'e.tier_guests', 'a.id')
+  const expectedAmount = `CASE WHEN ${discounted} THEN MAX(0, (${fullPrice})-${covered}) ELSE CAST(((${fullPrice})*(100-${staffPercent})+50)/100 AS INTEGER) END`
   const valid = `a.id=? AND a.founder_access=0 AND CASE WHEN ? IS NULL THEN a.active=0
     ELSE EXISTS (SELECT 1 FROM events e JOIN event_members m ON m.event_id=e.id
       WHERE e.id=? AND e.status='draft' AND e.is_active=1 AND e.purged_at IS NULL
         AND m.account_id=a.id AND m.role='owner' AND e.tier_guests=?
         AND NOT (a.active=1 AND a.period_key IS NULL)
-        AND ?=MAX(0, CASE e.tier_guests ${tierPrices} END - CASE WHEN ${discounted} THEN ${covered} ELSE 0 END)
+        AND ?=(${expectedAmount})
         AND ? IS CASE WHEN ${discounted} THEN a.period_key ELSE NULL END)
     END`
   const bind = [accountId,eventId,eventId,tier,amount,periodKey]
@@ -129,7 +132,7 @@ async function protectedCheckout(env, scope, accountId, eventId, params) {
   await env.DB.prepare(`INSERT OR IGNORE INTO checkout_sessions
     (scope,attempt_id,account_id,event_id,params_json,created_at,pass_period_key)
     SELECT ?,?,?,?,?,?,? FROM odc_pass_state a WHERE ${valid}
-      AND (? IS NULL OR a.used+a.reserved<${PASS.eventLimit})
+      AND (? IS NULL OR a.used+a.reserved<a.event_limit)
       AND NOT EXISTS (SELECT 1 FROM checkout_sessions WHERE scope=?)`)
     .bind(scope,attemptId,accountId,eventId,JSON.stringify(params),new Date().toISOString(),periodKey,
       ...bind,periodKey,scope).run()
@@ -304,7 +307,7 @@ export async function cancelEventCheckout(env, account, event) {
 
 export async function eventCheckout(env, account, event, quote) {
   const customer = await stripeCustomer(env, account)
-  const label = quote.payPence < quote.fullPence
+  const label = quote.staffDiscountPercent ? `Up to ${quote.guests} guests (${quote.staffDiscountPercent}% staff discount)` : quote.payPence < quote.fullPence
     ? `Up to ${quote.guests} guests (difference with your yearly pass)`
     : `Up to ${quote.guests} guests`
   const session = await protectedCheckout(

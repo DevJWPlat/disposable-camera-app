@@ -3,6 +3,7 @@ import { handleBuilder, verifyOwner, isReservedSlug } from './builder.js'
 import { handleAccount, accountForEvent, revokeAccountSession, clearAccountCookie } from './account.js'
 import { PREVIEW_SHOTS } from './pricing.js'
 import { handleStripeWebhook } from './stripe.js'
+import { supportsEventPwa, EVENT_MANIFEST_PATH, EVENT_PWA_HEAD, eventManifest } from './event-pwa.js'
 // The single app that serves every event. The event is chosen from the
 // request's hostname (see resolveEvent). The old per-event deployments run
 // worker/legacy.js until cutover.
@@ -257,7 +258,7 @@ function escapeHtml(value) {
 
 // Puts the event into the page so the app knows which event it is before it
 // starts, and so shared links get the event's title in their preview.
-async function injectEvent(response, event, banner = '') {
+async function injectEvent(response, event, banner = '', enablePwa = false) {
   const html = await response.text()
   const data = JSON.stringify(publicEvent(event)).replace(/</g, '\\u003c')
   const script = `<script>window.__ODC_EVENT__=${data}</script>`
@@ -270,6 +271,10 @@ async function injectEvent(response, event, banner = '') {
       /(<meta\s+name="description"\s+content=")[^"]*(")/i,
       `$1${escapeHtml(`${event.title} disposable camera`)}$2`,
     )
+  }
+
+  if (enablePwa && supportsEventPwa(event)) {
+    out = out.replace('</head>', `${EVENT_PWA_HEAD}</head>`)
   }
 
   if (banner) out = out.includes('</body>') ? out.replace('</body>', `${banner}</body>`) : out + banner
@@ -608,6 +613,21 @@ export default {
         host: normaliseHost(url.hostname),
         hasDb: !!env.DB,
         hasPhotosBucket: !!env.PHOTOS,
+      })
+    }
+
+    if (url.pathname === EVENT_MANIFEST_PATH && request.method === 'GET') {
+      const event = await getEvent()
+      if (!supportsEventPwa(event)) return textResponse(request, 'Manifest not available', 404, { 'Cache-Control': 'no-store' })
+      // Draft cameras remain owner/organiser-only, including their install metadata.
+      if (isDraft(event) && !(await accountForEvent(request, env, event))) {
+        return textResponse(request, 'Manifest not available', 403, { 'Cache-Control': 'no-store' })
+      }
+      return new Response(JSON.stringify(eventManifest(event, {
+        local: isLocalHost(host) && env.ALLOW_DEV_EVENT === 'true',
+        settings: parseSettings(event),
+      })), {
+        headers: { 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-store' },
       })
     }
 
@@ -1395,8 +1415,11 @@ export default {
     if (request.method === 'GET' && contentType.includes('text/html')) {
       const event = await getEvent()
       const inPreview = url.searchParams.has('preview')
-      const banner = isDraft(event) && !inPreview ? previewBanner(Boolean(await accountForEvent(request, env, event))) : ''
-      return injectEvent(assetResponse, event, banner)
+      const guestPage = ['/', '/camera', '/finished'].includes(url.pathname)
+      const draftMember = isDraft(event) && !inPreview ? Boolean(await accountForEvent(request, env, event)) : false
+      const banner = isDraft(event) && !inPreview ? previewBanner(draftMember) : ''
+      const enablePwa = guestPage && !inPreview && supportsEventPwa(event) && (!isDraft(event) || draftMember)
+      return injectEvent(assetResponse, event, banner, enablePwa)
     }
     return assetResponse
   },

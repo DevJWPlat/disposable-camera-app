@@ -13,6 +13,7 @@
     ]
   },
   "vars": {
+    "STAFF_ACCESS_ENABLED": "true",
     "FOUNDER_ADMIN_EMAILS": "jonny.whittle@sky.com",
     "STRIPE_MODE": "test",
     "APP_DOMAIN": "onlinedisposablecamera.co.uk",

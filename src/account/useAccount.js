@@ -50,8 +50,11 @@ export function quoteFor(guests, data = pricing.value) {
   if (!tier) return null
   const covered = data.tiers.find((t) => t.guests === data.pass.maxGuests).pence
   const eligible = data.pass.active && data.pass.eligible
-  const payPence = data.pass.founder ? 0 : eligible ? Math.max(0, tier.pence - covered) : tier.pence
-  return { guests: tier.guests, fullPence: tier.pence, payPence, includedInPass: Boolean(eligible && payPence === 0) }
+  const staff = data.staff
+  const freeStaff = staff && (staff.unlimited || staff.remaining > 0) && tier.guests <= staff.maxGuests
+  const discount = !eligible && !freeStaff && staff ? Number(staff.discountPercent || 0) : 0
+  const payPence = data.pass.founder ? 0 : eligible ? Math.max(0, tier.pence - covered) : Math.round(tier.pence * (100-discount)/100)
+  return { guests: tier.guests, fullPence: tier.pence, payPence, staffDiscountPercent: discount, includedInPass: Boolean(eligible && payPence === 0) }
 }
 
 // After Stripe sends people back, the payment is confirmed by Stripe's

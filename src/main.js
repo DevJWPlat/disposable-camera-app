@@ -3,7 +3,8 @@ import './style.css'
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
-import { eventConfig } from './config/event'
+import { eventConfig, isAccountApp, isBuilder, eventMissing } from './config/event'
+import { startInstallTracking } from './composables/cameraInstall.js'
 
 document.title = eventConfig.title
 
@@ -30,6 +31,9 @@ if (themeMeta?.fonts) {
 if (themeMeta?.themeColor) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', themeMeta.themeColor)
 }
+
+if (themeMeta && !isAccountApp && !isBuilder && !eventMissing
+  && document.querySelector('link[rel="manifest"][data-odc-event]')) startInstallTracking()
 
 const app = createApp(App)
 
